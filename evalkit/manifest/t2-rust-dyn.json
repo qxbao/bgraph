@@ -1,0 +1,29 @@
+{
+ "version": 1,
+ "ts": "",
+ "notes": "Rust dynamic-layer evaluation (`bgraph-eval rustdyn t2|guard`, docs/evaluation.md \"Rust and Dart dynamic layers\"), run on GitHub's ubuntu-latest runners. First the static oracle of this manifest: `bgraph-eval t2 --ecosystem rust --manifest evalkit/manifest/t2-rust-dyn.json --dir <t2>` (checkouts <t2>/<dir> at R, full clones, core.autocrlf=false). Then `bgraph-eval rustdyn t2 --t2 <t2>` records at R in its own clone (Rust stable with the llvm-tools-preview component) and checks every killed mutant; `rustdyn guard` replays the selection over the 300 first-parent commits ending at R. Both repos are small enough for record + oracle within about an hour on a 4-core runner: bytes (lib unit tests and 13 integration test targets; the static T2 set's R) and semver (integration test targets only, a build script, no-std features). semver's R is its HEAD on 2026-12-07.",
+ "repos": [
+  {
+   "name": "tokio-rs/bytes",
+   "dir": "bytes",
+   "eco": "rust",
+   "remote": "https://github.com/tokio-rs/bytes.git",
+   "r": "67edc2b999d669eb4f471aff576e213dbcb58871",
+   "covers": "single lib crate: lib unit tests, 13 integration test targets, doc-tests (doc-tests are never narrowed)",
+   "mutants": 15,
+   "tries": 45,
+   "seed": "t2-rust-dyn-v1"
+  },
+  {
+   "name": "dtolnay/semver",
+   "dir": "semver",
+   "eco": "rust",
+   "remote": "https://github.com/dtolnay/semver.git",
+   "r": "280ebcb6edac3aa4cdc545dbff8a26c5ac4861fe",
+   "covers": "lib with a build script; integration test targets (test_version, test_version_req, test_identifier, test_autotrait)",
+   "mutants": 15,
+   "tries": 45,
+   "seed": "t2-rust-dyn-v1"
+  }
+ ]
+}
