@@ -356,3 +356,42 @@ manifest's `resolutions` and `.yarnrc.yml` catalogs (Berry), dependencies added 
 - Some ecosystems' holdout sets are small; the rule-of-three bounds above are wide.
 - Selectivity is low where code computes what it loads (Python, some Node repositories). That is the sound outcome; the
   [dynamic layer](dynamic-layer.md) and `bgraph.toml` declarations are the ways to narrow it.
+
+## CI evaluation
+
+Real-repository runs for ecosystems added after the local evaluations (first Elixir and Zig) happen on GitHub Actions, not on a
+developer machine: `.github/workflows/verify-eval.yml` runs on a push to the `verify` branch or by hand (inputs: ecosystems,
+shards per repository, repository filter). A `plan` job turns `evalkit/manifest/t2-<eco>.json` into one job per repository and
+shard; each job clones the repository at its pinned R, installs the toolchain the manifest's `toolchain` map pins, and runs
+`bgraph-eval t2 --ecosystem <eco> --repos <repo> --shard K/N --run-tests --budget 240m`. A `report` job merges the shards with
+`bgraph-eval t2-merge` and writes the step summary. It fails when a mutant the full suite kills is missed by bgraph's selection
+(exit 1) or when a repository has no evidence (an error, or no killed mutant; exit 3).
+
+Sharding: every shard generates the same seeded mutant list and keeps the mutants whose index i satisfies i mod N = K-1, aiming
+at ceil(`mutants`/N) killed ones, so the shards partition one mutant set and their oracles concatenate. The workflow header lists
+the steps to plug in another ecosystem.
+
+### Elixir T2
+
+One-token mutations (`==`/`!=`, `===`/`!==`, `<`/`>=`, `>`/`<=`, `&&`/`||`, `and`/`or`, `+`/`-`, `true`/`false`) are seeded into
+the `.ex` files of the listed Mix projects (not `test/`, `deps/`, `_build/`, `config/` or `priv/`). A code mask skips comments,
+strings and charlists with their interpolations, heredocs, sigils, quoted atoms and char literals; operators must be
+whitespace-delimited, as `mix format` writes binary operators. `mix deps.get` and `mix compile` run once at R (`MIX_ENV=test`);
+a mutant that fails `mix compile` is nocompile. The whole suite runs with
+`elixir -r <formatter> -S mix test --formatter ExUnit.CLIFormatter --formatter BgraphEval.Formatter`, where the formatter
+(`internal/evalkit/t2_exunit_formatter.exs`) writes one line per finished test, module and suite. The unit is the test file
+(bgraph's Mix unit ID); it is red when one of its tests fails or its module's `setup_all` fails, and a red unit counts only when
+a second whole-suite run reproduces it. Two baseline runs exclude test files already red or flaky at R.
+
+### Zig T2
+
+The same operators except `===`/`!==` and `&&`/`||` (in Zig `||` merges error sets) are seeded into `.zig` files outside
+`build.zig`, test blocks and `test/`, `tests/`, `example(s)/`, `bench(mark)(s)/` and cache directories. Comments, string and char
+literals and `\` multiline strings are masked. `zig build --fetch` runs once at R. The oracle's unit is a test step: every step
+in the manifest's `steps` (default: every step whose name starts with `test` in `zig build -l`) runs alone with
+`zig build <step> --summary none`. A `file.zig:L:C: error:` makes the mutant nocompile; Zig analyses only the code a test
+reaches, so a bug in unreferenced code survives. Steps aggregate (`test` usually depends on the narrower steps), so a mutant
+is missed only when none of its red steps is run by the selection: a selected zig-build unit listing the step, or a
+whole-project unit (`zig build test`) when `test` is red.
+
+Results: to be filled from the first `verify-eval` runs.

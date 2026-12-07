@@ -1,0 +1,43 @@
+{
+ "version": 1,
+ "ts": "",
+ "notes": "Elixir T2 (`bgraph-eval t2 --ecosystem elixir`), run on GitHub Actions by .github/workflows/verify-eval.yml (ubuntu-latest, Elixir/OTP from `toolchain` via erlef/setup-beam, Hex and rebar installed). Checkouts are clones detached at R. `mix deps.get` and `mix compile` run once at R (MIX_ENV=test); every mutant is compiled with `mix compile` (failure = nocompile), then the whole suite runs with `mix test` and the embedded ExUnit formatter; the unit is the test file. Two baseline runs exclude test files already red or flaky at R (property tests use random seeds). `mutants` = killed mutants aimed at, `tries` = mutants generated at most; both are split over the CI shards.",
+ "repos": [
+  {
+   "name": "ericmj/decimal",
+   "dir": "decimal",
+   "eco": "elixir",
+   "remote": "https://github.com/ericmj/decimal.git",
+   "r": "401f262b1e294c759188b92360879840c3f0a5f6",
+   "covers": "single Mix project (v3.2.0): one large module, doctests and stream_data property tests",
+   "toolchain": {"elixir": "1.19", "otp": "28"},
+   "mutants": 20,
+   "tries": 60,
+   "seed": "t2-elixir-v1"
+  },
+  {
+   "name": "michalmuskala/jason",
+   "dir": "jason",
+   "eco": "elixir",
+   "remote": "https://github.com/michalmuskala/jason.git",
+   "r": "4ede42858eb19f80ec9e863aab52df466eab8608",
+   "covers": "single Mix project (v1.4.5): encoder, decoder, formatter and sigil modules with their own test files",
+   "toolchain": {"elixir": "1.19", "otp": "28"},
+   "mutants": 20,
+   "tries": 60,
+   "seed": "t2-elixir-v1"
+  },
+  {
+   "name": "dashbitco/nimble_parsec",
+   "dir": "nimble_parsec",
+   "eco": "elixir",
+   "remote": "https://github.com/dashbitco/nimble_parsec.git",
+   "r": "e20b0b366463695bff1040120700efdd8d31ae05",
+   "covers": "single Mix project (v1.4.2): compile-time parser combinators (macros: a mutant can surface as a test-file compile error)",
+   "toolchain": {"elixir": "1.19", "otp": "28"},
+   "mutants": 20,
+   "tries": 60,
+   "seed": "t2-elixir-v1"
+  }
+ ]
+}

@@ -1,0 +1,251 @@
+# Real-repository evaluation (T2 mutation oracle, docs/evaluation.md "CI evaluation") of the ecosystems listed in T2_CI_ECOS. Like
+# verify.yml it runs only on a push to the `verify` branch or by hand, never in the regular CI, and nothing runs on a developer
+# machine. For every repository of evalkit/manifest/t2-<eco>.json the `plan` job emits N shard jobs; each clones the repository
+# at its pinned R, installs the toolchain the manifest pins (`toolchain`), and runs
+#   bgraph-eval t2 --ecosystem <eco> --repos <repo> --shard K/N --run-tests
+# which seeds one-token bugs, runs the whole suite on each (the oracle) and checks that bgraph's selection for the mutant's diff
+# contains every test unit the bug turned red. The `report` job merges the shards (`bgraph-eval t2-merge`), writes the step
+# summary and fails on any safety violation (exit 1) or on a repository without evidence (exit 3).
+#
+# Adding an ecosystem:
+#   1. Make its T2 oracle builder honour sharding (filter with cfg.shardMutants, aim at cfg.shardKillTarget(r.Mutants)) and add
+#      it to evalkit.T2ShardEcos.
+#   2. Add evalkit/manifest/t2-<eco>.json; give every repo a "toolchain" map with the versions to install.
+#   3. Add <eco> to T2_CI_ECOS below.
+#   4. Add the toolchain setup to the `eval` job as steps guarded by `if: matrix.eco == '<eco>'`, reading the versions from
+#      matrix.toolchain.<key> (and a cache step if dependencies are downloaded).
+name: Verify (evaluation)
+
+on:
+  push:
+    branches: [verify]
+  workflow_dispatch:
+    inputs:
+      ecosystems:
+        description: "Comma-separated ecosystems without spaces (default: every ecosystem in T2_CI_ECOS)"
+        required: false
+        default: ""
+      shards:
+        description: "Shards per repository"
+        required: false
+        default: "4"
+      repos:
+        description: "Only these repositories (comma-separated names or checkout dirs; empty = all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "0"
+  T2_CI_ECOS: elixir,zig
+
+jobs:
+  build:
+    name: build bgraph-eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -o dist/bgraph-eval ./cmd/bgraph-eval
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bgraph-eval
+          path: dist/
+          retention-days: 3
+
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the shard matrix from the T2 manifests
+        id: plan
+        env:
+          ECOS: ${{ inputs.ecosystems }}
+          SHARDS: ${{ inputs.shards }}
+          REPOS: ${{ inputs.repos }}
+        run: |
+          set -euo pipefail
+          ecos=${ECOS:-$T2_CI_ECOS}
+          shards=${SHARDS:-4}
+          case "$shards" in '' | *[!0-9]* | 0) echo "::error::shards must be a positive integer, got '$shards'"; exit 1 ;; esac
+          entries=$(
+            for eco in ${ecos//,/ }; do
+              f=evalkit/manifest/t2-$eco.json
+              if [ ! -f "$f" ]; then
+                echo "::error::no manifest $f" >&2
+                exit 1
+              fi
+              jq -c --arg eco "$eco" --argjson n "$shards" --arg filter "${REPOS:-}" '
+                ($filter | split(",") | map(select(. != ""))) as $f
+                | .repos[]
+                | . as $r
+                | select(($f | length) == 0 or any($f[]; . == $r.name or . == $r.dir))
+                | range(1; $n + 1) as $k
+                | {eco: $eco, name: $r.name, dir: $r.dir, remote: $r.remote, r: $r.r, toolchain: ($r.toolchain // {}), shard: $k, shards: $n}
+              ' "$f"
+            done
+          )
+          matrix=$(printf '%s\n' "$entries" | jq -cs '{include: .}')
+          count=$(jq '.include | length' <<<"$matrix")
+          if [ "$count" -eq 0 ]; then
+            echo "::error::no repository selected (ecosystems '$ecos', repos '${REPOS:-}')"
+            exit 1
+          fi
+          echo "$count shard job(s)"
+          jq -r '.include[] | "\(.eco) \(.name) \(.shard)/\(.shards)"' <<<"$matrix"
+          echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+
+  eval:
+    name: t2 ${{ matrix.eco }} ${{ matrix.name }} ${{ matrix.shard }}/${{ matrix.shards }}
+    needs: [build, plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bgraph-eval
+          path: ${{ runner.temp }}/bgraph-eval-bin
+
+      # ---- toolchains (one block per ecosystem, keyed on matrix.eco) ----
+      - name: Elixir toolchain
+        if: matrix.eco == 'elixir'
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: ${{ matrix.toolchain.otp }}
+          elixir-version: ${{ matrix.toolchain.elixir }}
+      - name: Elixir dependency cache
+        if: matrix.eco == 'elixir'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.hex/packages
+            ~/.cache/rebar3
+          key: t2-elixir-${{ matrix.dir }}-${{ matrix.r }}-${{ matrix.toolchain.elixir }}
+          restore-keys: t2-elixir-${{ matrix.dir }}-
+      - name: Zig toolchain
+        if: matrix.eco == 'zig'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ matrix.toolchain.zig }}
+          cache-key: t2-${{ matrix.dir }}
+
+      - name: Clone ${{ matrix.name }} at R
+        env:
+          REMOTE: ${{ matrix.remote }}
+          R: ${{ matrix.r }}
+          DIR: ${{ matrix.dir }}
+        run: |
+          set -euo pipefail
+          T2_DIR=$RUNNER_TEMP/t2
+          mkdir -p "$T2_DIR"
+          git -c core.autocrlf=false clone --quiet --filter=blob:none --no-checkout "$REMOTE" "$T2_DIR/$DIR"
+          git -C "$T2_DIR/$DIR" -c core.autocrlf=false checkout --quiet --detach "$R"
+          git -C "$T2_DIR/$DIR" log -1 --format='%H %cs %s'
+      - name: T2 shard ${{ matrix.shard }}/${{ matrix.shards }}
+        id: t2
+        env:
+          ECO: ${{ matrix.eco }}
+          NAME: ${{ matrix.name }}
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+        run: |
+          set -uo pipefail
+          T2_DIR=$RUNNER_TEMP/t2
+          bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
+          chmod +x "$bin"
+          "$bin" t2 --ecosystem "$ECO" --dir "$T2_DIR" --manifest "evalkit/manifest/t2-$ECO.json" --repos "$NAME" \
+            --shard "$SHARD" --run-tests --budget 240m --out "$T2_DIR/out"
+          code=$?
+          echo "code=$code" >>"$GITHUB_OUTPUT"
+          {
+            echo "### $ECO $NAME shard $SHARD (exit $code)"
+            sed -n '/^## By repo/,/^## /p' "$T2_DIR/out/t2.md" 2>/dev/null | head -n 6 || true
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: Collect results
+        if: always()
+        run: |
+          T2_DIR=$RUNNER_TEMP/t2
+          mkdir -p "$RUNNER_TEMP/t2-result"
+          cp -r "$T2_DIR/out" "$RUNNER_TEMP/t2-result/" 2>/dev/null || true
+          cp "$T2_DIR"/oracle.jsonl "$T2_DIR"/baseline-*.json "$T2_DIR"/mutants-*.json "$RUNNER_TEMP/t2-result/" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: t2-${{ matrix.eco }}-${{ matrix.dir }}-${{ matrix.shard }}of${{ matrix.shards }}
+          path: ${{ runner.temp }}/t2-result/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Shard verdict
+        if: steps.t2.outputs.code != '0'
+        env:
+          CODE: ${{ steps.t2.outputs.code }}
+        run: |
+          echo "::error::bgraph-eval t2 exited $CODE (1 = safety violation, 2 = the run itself failed); see the uploaded t2.md"
+          exit 1
+
+  report:
+    name: report
+    needs: [build, plan, eval]
+    if: always() && needs.plan.result == 'success' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bgraph-eval
+          path: ${{ runner.temp }}/bgraph-eval-bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: t2-*
+          path: ${{ runner.temp }}/shards
+      - name: Merge shards
+        run: |
+          set -uo pipefail
+          bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
+          chmod +x "$bin"
+          "$bin" t2-merge --out "$RUNNER_TEMP/merged" "$RUNNER_TEMP/shards"
+          code=$?
+          cat "$RUNNER_TEMP/merged/summary.md" >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no merged summary (exit $code)" >>"$GITHUB_STEP_SUMMARY"
+          case $code in
+            0) ;;
+            1) echo "::error::T2 safety violation: a mutant killed by the full suite is missed by bgraph's selection" ;;
+            3) echo "::error::T2 evidence is missing for at least one repository (see the summary)" ;;
+            *) echo "::error::bgraph-eval t2-merge failed (exit $code)" ;;
+          esac
+          exit $code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: t2-merged
+          path: ${{ runner.temp }}/merged/
+          if-no-files-found: ignore
+          retention-days: 30
