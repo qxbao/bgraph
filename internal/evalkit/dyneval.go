@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -47,20 +46,6 @@ func (c DynEvalConfig) logf(f string, a ...any) {
 }
 
 func (c DynEvalConfig) clone() string { return filepath.Join(c.Work, c.Repo.Dir) }
-
-// ParseShard parses "K/N" (1 <= K <= N); "" is 0/0 (no sharding).
-func ParseShard(s string) (k, n int, err error) {
-	if s == "" {
-		return 0, 0, nil
-	}
-	a, b, ok := strings.Cut(s, "/")
-	k, err1 := strconv.Atoi(a)
-	n, err2 := strconv.Atoi(b)
-	if !ok || err1 != nil || err2 != nil || n < 1 || k < 1 || k > n {
-		return 0, 0, fmt.Errorf("--shard %q: want K/N with 1 <= K <= N", s)
-	}
-	return k, n, nil
-}
 
 // inShard reports whether the i-th (0-based) killed mutant belongs to this shard.
 func (c DynEvalConfig) inShard(i int) bool {

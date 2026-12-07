@@ -20,7 +20,7 @@ func TestParseShardAndInShard(t *testing.T) {
 			t.Errorf("ParseShard(%q) accepted", bad)
 		}
 	}
-	if k, n, err := ParseShard(""); err != nil || k != 0 || n != 0 {
+	if k, n, err := ParseShard(""); err != nil || k != 1 || n != 1 {
 		t.Fatalf("empty shard: %d/%d %v", k, n, err)
 	}
 	k, n, err := ParseShard("2/3")
