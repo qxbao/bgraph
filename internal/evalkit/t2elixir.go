@@ -102,6 +102,9 @@ func (s *elixirSuite) compiles(ctx context.Context, timeout time.Duration) (bool
 			return false, "", ctx.Err()
 		}
 		if to {
+			if err == errMemoryLimit {
+				return false, "", fmt.Errorf("mix compile in %s: %w", p, err)
+			}
 			return false, "", fmt.Errorf("mix compile timed out in %s", p)
 		}
 		if err != nil {
@@ -136,6 +139,9 @@ func (s *elixirSuite) run(ctx context.Context, timeout time.Duration) (GoRun, bo
 			return run, false, false, ctx.Err()
 		}
 		if to {
+			if err == errMemoryLimit {
+				run.Detail = err.Error()
+			}
 			return run, false, true, nil
 		}
 		b, _ := os.ReadFile(res)

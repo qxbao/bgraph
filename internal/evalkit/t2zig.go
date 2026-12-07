@@ -138,6 +138,9 @@ func (s *zigSuite) run(ctx context.Context, timeout time.Duration) (GoRun, bool,
 				return run, false, false, ctx.Err()
 			}
 			if to {
+				if err == errMemoryLimit {
+					run.Detail = err.Error()
+				}
 				return run, false, true, nil
 			}
 			if reZigCompileError.MatchString(out) {

@@ -201,6 +201,9 @@ func (r T2Repo) buildOracleNative(ctx context.Context, cfg *T2Config, store *Ora
 				return
 			case to:
 				rec.Status, rec.Detail = "timeout", "timed out after "+timeout.String()
+				if run.Detail != "" {
+					rec.Detail = run.Detail
+				}
 				return
 			case nocomp:
 				rec.Status, rec.Detail = "nocompile", run.Detail
