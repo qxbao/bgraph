@@ -43,6 +43,26 @@ Pinned repositories per ecosystem. One bug (an operator or literal mutation) is 
 a commit R; the whole suite runs; every unit that turns red must be in bgraph's selection for the mutated change. Mutants
 that do not compile or time out are excluded. Red units are confirmed by a rerun.
 
+#### sbt and Mill (Scala)
+
+`bgraph-eval t2 --ecosystem scala` runs the JVM oracle on the sbt and Mill repositories of
+`evalkit/manifest/t2-scala.json`, natively on Linux (the `verify` CI). Mutants are the C-family operator flips applied to
+non-test Scala and Java source, with a Scala tokenizer (nested comments, triple-quoted and interpolated strings, character
+literals and backquoted names are single tokens). An operator glued to another operator character is skipped because it is
+part of a longer Scala operator such as `===`. Files that define macros are skipped too.
+
+The suite is `sbt -batch test`, or `<project>/test` for each listed target. For Mill it is the listed targets joined with
+`+`, `__.test` by default. Verdicts are per test, read from the JUnit XML reports:
+
+- sbt 1: `<project>/target/test-reports`
+- sbt 2: `target/out/<platform>/<scala>/<project>/test-reports`
+- Mill: `out/<module>/<test module>/testForked.dest/test-report.xml`
+
+Each report is mapped to bgraph's sbt subproject or Mill module unit. The two baseline runs exclude pre-broken and flaky
+tests one by one rather than whole modules, and a unit is red for a mutant only when one of its other tests fails. A report
+that no unit owns, such as a Mill `Cross[...]` module, becomes an `unmapped:` unit. Only a whole-build selection covers
+such a unit, so a red one counts as a miss.
+
 ### Native-tool and provider checks
 
 bgraph reads build definitions as text and never runs the build tool during selection. Its reading is checked against
