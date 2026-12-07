@@ -16,7 +16,7 @@ import (
 // ceil(Mutants/N) killed mutants. Each job writes its own t2.json; MergeT2 folds them back into one result per repository.
 
 // T2ShardEcos lists the ecosystems whose oracle builder honours T2Config.Shard/Shards (calls shardMutants and shardKillTarget).
-var T2ShardEcos = map[string]bool{"elixir": true, "zig": true}
+var T2ShardEcos = map[string]bool{"elixir": true, "zig": true, "jvm": true, "dotnet": true, "scala": true}
 
 // ParseShard parses "K/N" (1 <= K <= N). The empty string means no sharding (1/1).
 func ParseShard(s string) (k, n int, err error) {

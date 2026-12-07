@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,6 +32,18 @@ var (
 )
 
 func (r T2Repo) jdJDK() string {
+	// On a GitHub runner actions/setup-java exports JAVA_HOME_<version>_X64 (or _ARM64) for every JDK it installed.
+	if ToolsDir() == "" {
+		v := r.Jdk
+		if v == "" {
+			v = "17"
+		}
+		for _, arch := range []string{"X64", "ARM64"} {
+			if p := os.Getenv("JAVA_HOME_" + v + "_" + arch); p != "" {
+				return p
+			}
+		}
+	}
 	if r.Jdk == "21" {
 		return jvmT2Tools.JDK21
 	}
@@ -51,6 +64,7 @@ func (r T2Repo) jdEnv() []string {
 // JDRun is the outcome of one suite run.
 type JDRun struct {
 	Units     map[string]string // unit ID -> passed | failed
+	Tests     map[string]string // sbt and Mill: "<unit>#<class>.<name>" -> passed | failed
 	NoCompile bool              // the build failed to compile (no verdict about the tests)
 	Detail    string
 }
@@ -66,7 +80,8 @@ type jdSuite struct {
 	} `xml:"testcase"`
 }
 
-// jdUnitDirs maps the directory of every Maven module / Gradle project at R to its unit IDs.
+// jdUnitDirs maps the directory of every Maven module / Gradle project / sbt subproject at R to its unit IDs, and every Mill unit ID to
+// its test modules (scUnitIndex). Only the units of the repo's runner are indexed.
 func (r T2Repo) jdUnitDirs(ctx context.Context, root string) (map[string][]string, error) {
 	gt, err := jvmGitTreeP(ctx, root, r.R)
 	if err != nil {
@@ -79,13 +94,11 @@ func (r T2Repo) jdUnitDirs(ctx context.Context, root string) (map[string][]strin
 	}
 	m := map[string][]string{}
 	for _, u := range a.Tests {
-		if (r.Runner == "maven") == strings.HasPrefix(u.ID, "maven:") {
-			d := u.Project
-			if d == "" {
-				d = "."
-			}
-			m[d] = append(m[d], u.ID)
+		kind, _, _, ok := jvm.ParseUnitID(u.ID)
+		if !ok || kind != r.Runner {
+			continue
 		}
+		scUnitIndex(m, kind, u.ID, u.Project, u.TestModules)
 	}
 	return m, nil
 }
@@ -180,6 +193,9 @@ func looksLikeCompileError(out string) bool {
 
 // jdSuite runs the whole suite (only == nil) or only the given units. dirs is jdUnitDirs.
 func (r T2Repo) jdRunSuite(ctx context.Context, cfg *T2Config, root string, dirs map[string][]string, timeout time.Duration, only []string) (JDRun, time.Duration, bool, error) {
+	if r.scalaBuild() {
+		return r.scRunSuite(ctx, root, dirs, timeout, only)
+	}
 	t0 := time.Now()
 	env := r.jdEnv()
 	switch r.Runner {
@@ -327,6 +343,9 @@ func (r T2Repo) jdBaseline(ctx context.Context, cfg *T2Config, root string, dirs
 			}
 		}
 	}
+	if r.scalaBuild() {
+		return r.scBaseline(ctx, cfg, root, dirs, bp)
+	}
 	bl := T2Baseline{Repo: r.Name, R: r.R}
 	var runs []map[string]string
 	for i := 0; i < 2; i++ {
@@ -378,6 +397,9 @@ func (r T2Repo) jdCandidateSources(ctx context.Context, root string) ([]RustMuta
 		if r.Eco == "dotnet" {
 			ok = dotnetCandidateFile(f)
 		}
+		if r.scalaBuild() {
+			ok = ok || scalaCandidateFile(f)
+		}
 		if !ok {
 			continue
 		}
@@ -413,7 +435,7 @@ func (r T2Repo) buildOracleJD(ctx context.Context, cfg *T2Config, store *OracleS
 			return err
 		}
 	}
-	bl, known, err := r.jdBaseline(ctx, cfg, root, dirs)
+	bl, _, err := r.jdBaseline(ctx, cfg, root, dirs)
 	if err != nil {
 		return err
 	}
@@ -442,6 +464,8 @@ func (r T2Repo) buildOracleJD(ctx context.Context, cfg *T2Config, store *OracleS
 		os.WriteFile(mp, b, 0o644)
 	}
 	cfg.logf("%s: %d mutants generated", r.Name, len(muts))
+	muts = cfg.shardMutants(muts)
+	target := cfg.shardKillTarget(r.Mutants)
 	timeout := time.Duration(medianInt64(bl.RunMs))*4*time.Millisecond + 2*time.Minute
 	if timeout > 25*time.Minute {
 		timeout = 25 * time.Minute
@@ -456,7 +480,7 @@ func (r T2Repo) buildOracleJD(ctx context.Context, cfg *T2Config, store *OracleS
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if killed >= r.Mutants {
+		if killed >= target {
 			break
 		}
 		if !cfg.Deadline.IsZero() && time.Now().After(cfg.Deadline) {
@@ -504,19 +528,8 @@ func (r T2Repo) buildOracleJD(ctx context.Context, cfg *T2Config, store *OracleS
 				return
 			}
 			rec.TestFiles = len(run.Units)
-			for u, st := range run.Units {
-				if st != "failed" {
-					continue
-				}
-				if excl[u] {
-					rec.RedExcluded = append(rec.RedExcluded, u)
-				} else {
-					rec.Red = append(rec.Red, u)
-				}
-			}
-			sort.Strings(rec.RedExcluded)
-			sort.Strings(rec.Red)
-			if err := r.confirmJDRed(ctx, cfg, root, dirs, known, timeout, &rec); err != nil {
+			rec.Red, rec.RedExcluded = r.jdRed(run, excl)
+			if err := r.confirmJDRed(ctx, cfg, root, dirs, excl, timeout, &rec); err != nil {
 				rec.Status, rec.Detail = "error", err.Error()
 				return
 			}
@@ -540,9 +553,9 @@ func (r T2Repo) buildOracleJD(ctx context.Context, cfg *T2Config, store *OracleS
 	return r.ensureClean(ctx, root)
 }
 
-// confirmJDRed re-runs the red units alone (the tree still holds the mutation); a unit must be red again to count. The others go to
-// RedUnconfirmed.
-func (r T2Repo) confirmJDRed(ctx context.Context, cfg *T2Config, root string, dirs map[string][]string, known map[string]bool, timeout time.Duration, rec *T2Record) error {
+// confirmJDRed re-runs the red units alone (the tree still holds the mutation); a unit must be red again (through a test outside excl)
+// to count. The others go to RedUnconfirmed.
+func (r T2Repo) confirmJDRed(ctx context.Context, cfg *T2Config, root string, dirs map[string][]string, excl map[string]bool, timeout time.Duration, rec *T2Record) error {
 	cand := rec.Red
 	rec.Red, rec.RedUnconfirmed, rec.Confirmed = nil, nil, true
 	if len(cand) == 0 {
@@ -552,8 +565,9 @@ func (r T2Repo) confirmJDRed(ctx context.Context, cfg *T2Config, root string, di
 	if err != nil {
 		return err
 	}
+	red, _ := r.jdRed(run, excl)
 	for _, u := range cand {
-		if !to && !run.NoCompile && run.Units[u] == "failed" {
+		if !to && !run.NoCompile && slices.Contains(red, u) {
 			rec.Red = append(rec.Red, u)
 		} else {
 			rec.RedUnconfirmed = append(rec.RedUnconfirmed, u)
