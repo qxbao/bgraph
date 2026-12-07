@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -106,6 +107,12 @@ func MergeT2(parts []T2Result) T2Result {
 				i = len(out.Repos) - 1
 			}
 			m := &out.Repos[i]
+			if q.Shards > 1 {
+				m.ShardsOf = max(m.ShardsOf, q.Shards)
+				if !slices.Contains(m.ShardsSeen, q.Shard) {
+					m.ShardsSeen = append(m.ShardsSeen, q.Shard)
+				}
+			}
 			if m.Baseline.R == "" && r.Baseline.R != "" {
 				m.Baseline = r.Baseline
 			}
@@ -150,6 +157,9 @@ func MergeT2(parts []T2Result) T2Result {
 func T2Incomplete(q T2Result) []string {
 	var out []string
 	for _, r := range q.Repos {
+		if miss := missingShards(r); len(miss) > 0 {
+			out = append(out, fmt.Sprintf("%s: no result from shard(s) %v of %d (the shard job died or uploaded nothing)", r.Repo.Name, miss, r.ShardsOf))
+		}
 		switch {
 		case r.Error != "":
 			out = append(out, r.Repo.Name+": "+r.Error)
@@ -192,4 +202,15 @@ func T2Summary(q T2Result) string {
 	}
 	fmt.Fprintf(&b, "\nLongest shard: %s\n", q.Wall.Round(time.Second))
 	return b.String()
+}
+
+// missingShards lists the shards (1-based) of a merged repository result that contributed nothing.
+func missingShards(r T2RepoResult) []int {
+	var miss []int
+	for k := 1; k <= r.ShardsOf; k++ {
+		if !slices.Contains(r.ShardsSeen, k) {
+			miss = append(miss, k)
+		}
+	}
+	return miss
 }

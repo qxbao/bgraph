@@ -885,7 +885,10 @@ func (r T2Repo) CheckMutant(ctx context.Context, ix *bgraph.Index, root, idxDir 
 
 // T2RepoResult is the result for one repo.
 type T2RepoResult struct {
-	Repo                 T2Repo     `json:"repo"`
+	Repo T2Repo `json:"repo"`
+	// ShardsSeen / ShardsOf: the shards merged into this result (MergeT2) and how many there are.
+	ShardsSeen           []int      `json:"shards_seen,omitempty"`
+	ShardsOf             int        `json:"shards_of,omitempty"`
 	Baseline             T2Baseline `json:"baseline"`
 	Checks               []T2Check  `json:"checks"`
 	Killed               int        `json:"killed"`
@@ -908,6 +911,9 @@ type T2Result struct {
 	Wall       time.Duration  `json:"wall"`
 	RunTests   bool           `json:"run_tests"`
 	Violations int            `json:"violations"`
+	// Shard and Shards record the CI shard (K of N) a result comes from (0 when not sharded), so t2-merge can name shards that left no result.
+	Shard  int `json:"shard,omitempty"`
+	Shards int `json:"shards,omitempty"`
 }
 
 // RunT2 builds the oracle (if RunTests) then checks bgraph against the cached oracle. Repos run in parallel.
@@ -916,6 +922,9 @@ func RunT2(ctx context.Context, cfg T2Config) (T2Result, error) {
 	store := &OracleStore{Path: cfg.oraclePath()}
 	repos := cfg.selected()
 	res := T2Result{RunTests: cfg.RunTests, Repos: make([]T2RepoResult, len(repos))}
+	if cfg.sharded() {
+		res.Shard, res.Shards = cfg.Shard, cfg.Shards
+	}
 	have := map[string]T2Record{}
 	if recs, err := store.Load(); err == nil {
 		for _, r := range recs {

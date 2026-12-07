@@ -265,3 +265,23 @@ func TestMutableFiles(t *testing.T) {
 		t.Error("include/exclude prefixes")
 	}
 }
+
+// A shard job that dies (nimble_parsec shard 2/4: the runner was shut down) uploads no t2.json; the merge must name it instead of
+// reporting the other shards' evidence as complete.
+func TestMergeT2NamesMissingShards(t *testing.T) {
+	repo := T2Repo{Name: "a/b", Dir: "b", Eco: "elixir"}
+	part := func(k int) T2Result {
+		return T2Result{Shard: k, Shards: 4, Repos: []T2RepoResult{{Repo: repo, Killed: 3}}}
+	}
+	m := MergeT2([]T2Result{part(1), part(3), part(4)})
+	inc := T2Incomplete(m)
+	if len(inc) != 1 || !strings.Contains(inc[0], "shard(s) [2] of 4") {
+		t.Fatalf("incomplete = %v", inc)
+	}
+	if inc := T2Incomplete(MergeT2([]T2Result{part(1), part(2), part(3), part(4)})); len(inc) != 0 {
+		t.Errorf("all shards present: incomplete = %v", inc)
+	}
+	if inc := T2Incomplete(MergeT2([]T2Result{{Repos: []T2RepoResult{{Repo: repo, Killed: 1}}}})); len(inc) != 0 {
+		t.Errorf("an unsharded result: incomplete = %v", inc)
+	}
+}
