@@ -38,6 +38,30 @@
    "mutants": 20,
    "tries": 60,
    "seed": "t2-elixir-v1"
+  },
+  {
+   "name": "rrrene/credo",
+   "dir": "credo",
+   "eco": "elixir",
+   "remote": "https://github.com/rrrene/credo.git",
+   "r": "d4a88d49619ee354a61667841adf1d2fa0292127",
+   "covers": "single Mix project (v1.7.19), many independent modules: one module and one test file per check, so selection precision is measurable",
+   "toolchain": {"elixir": "1.19", "otp": "28"},
+   "mutants": 20,
+   "tries": 60,
+   "seed": "t2-elixir-v1"
+  },
+  {
+   "name": "elixir-plug/plug",
+   "dir": "plug",
+   "eco": "elixir",
+   "remote": "https://github.com/elixir-plug/plug.git",
+   "r": "989737a178710bae015504cc2604f6671c4fe5f6",
+   "covers": "single Mix project (v1.20.4): router, conn, parsers, static, session and other plugs with their own test files",
+   "toolchain": {"elixir": "1.19", "otp": "28"},
+   "mutants": 20,
+   "tries": 60,
+   "seed": "t2-elixir-v1"
   }
  ]
 }
