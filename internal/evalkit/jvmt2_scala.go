@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -318,6 +319,15 @@ type juSuite struct {
 // passed | failed (skipped tests are left out). A suite whose failure/error count exceeds its failing test cases (a suite that
 // aborted before or after its tests) gets a failed "<suite>.<suite>" entry.
 func parseJUnitXML(b []byte) (map[string]string, error) {
+	suites, err := decodeJUnitSuites(b)
+	if err != nil {
+		return nil, err
+	}
+	return junitVerdicts(suites), nil
+}
+
+// decodeJUnitSuites reads the <testsuite> elements of a JUnit XML report (a <testsuite> or a <testsuites> document).
+func decodeJUnitSuites(b []byte) ([]juSuite, error) {
 	dec := xml.NewDecoder(bytes.NewReader(b))
 	var suites []juSuite
 	for {
@@ -352,6 +362,11 @@ func parseJUnitXML(b []byte) (map[string]string, error) {
 		}
 		break
 	}
+	return suites, nil
+}
+
+// junitVerdicts turns decoded suites into "<class>.<name>" -> passed | failed (see parseJUnitXML).
+func junitVerdicts(suites []juSuite) map[string]string {
 	out := map[string]string{}
 	for _, s := range suites {
 		red := 0
@@ -374,7 +389,27 @@ func parseJUnitXML(b []byte) (map[string]string, error) {
 			out[s.Name+"."+s.Name] = "failed"
 		}
 	}
-	return out, nil
+	return out
+}
+
+// junitClasses returns the test classes a JUnit XML report covers (its suite names and test case class names).
+func junitClasses(b []byte) []string {
+	suites, err := decodeJUnitSuites(b)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, s := range suites {
+		if s.Name != "" {
+			out = append(out, s.Name)
+		}
+		for _, c := range s.Cases {
+			if c.Class != "" {
+				out = append(out, c.Class)
+			}
+		}
+	}
+	return scUniq(out)
 }
 
 // scReports parses the reports of the last run into per-test verdicts ("<unit>#<class>.<name>") and per-unit verdicts. dirs is the
@@ -401,8 +436,18 @@ func (r T2Repo) scReports(root string, dirs map[string][]string) (tests, units m
 			_, _, ok := sbtReportPath(rel)
 			return ok && strings.HasPrefix(path.Base(rel), "TEST-")
 		}
+		var classes map[string][]string // test class -> project directories declaring it, built on the first unmatched report
 		walkReports(root, isReport, func(rel string, b []byte) {
-			for _, id := range sbtReportUnits(dirs, rel) {
+			ids := sbtReportUnits(dirs, rel)
+			if len(ids) == 1 && strings.HasPrefix(ids[0], "unmapped:") {
+				if classes == nil {
+					classes = sbtTestClassDirs(root, dirs)
+				}
+				if byClass := sbtUnitsByClass(dirs, classes, junitClasses(b)); len(byClass) > 0 {
+					ids = byClass
+				}
+			}
+			for _, id := range ids {
 				add(id, b)
 			}
 		})
@@ -803,6 +848,100 @@ func sbtReportUnits(dirs map[string][]string, rel string) []string {
 		return ids
 	}
 	return []string{"unmapped:" + base}
+}
+
+// sbt 2 names its report directory after the project's name/moduleName setting (scalachess: project `testKit`, name
+// "scalachess-test-kit"), which the build may compute, so a report the project ID does not match is attributed by its test classes
+// instead: sbtTestClassDirs indexes the classes, objects and traits declared in the test sources (any file below a `src/test/`
+// directory) of every indexed project directory, each file belonging to the deepest project directory containing it.
+var scTestDeclRE = regexp.MustCompile(`(?m)^\s*(?:(?:final|sealed|abstract|private|protected|case|public)\s+)*(?:class|object|trait|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+var scPackageRE = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z0-9_.]+)`)
+
+func sbtTestClassDirs(root string, dirs map[string][]string) map[string][]string {
+	var projDirs []string
+	for d := range dirs {
+		projDirs = append(projDirs, d)
+	}
+	// Deepest first, so a file is owned by the innermost project directory.
+	sort.Slice(projDirs, func(i, j int) bool { return len(projDirs[i]) > len(projDirs[j]) })
+	owner := func(rel string) string {
+		for _, d := range projDirs {
+			if d == "." || rel == d || strings.HasPrefix(rel, d+"/") {
+				return d
+			}
+		}
+		return ""
+	}
+	out := map[string][]string{}
+	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "target", "out", "node_modules", ".bsp", ".metals", ".bloop", ".idea":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := path.Ext(d.Name())
+		if ext != ".scala" && ext != ".java" {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if !strings.Contains("/"+rel, "/src/test/") {
+			return nil
+		}
+		dir := owner(rel)
+		if dir == "" {
+			return nil
+		}
+		src, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		pkg := ""
+		for _, m := range scPackageRE.FindAllSubmatch(src, -1) { // Scala chained package clauses: a.b + c.d -> a.b.c.d
+			if string(m[1]) == "object" { // `package object x`
+				continue
+			}
+			if pkg != "" {
+				pkg += "."
+			}
+			pkg += string(m[1])
+		}
+		for _, m := range scTestDeclRE.FindAllSubmatch(src, -1) {
+			name := string(m[1])
+			if pkg != "" {
+				name = pkg + "." + name
+			}
+			if !slices.Contains(out[name], dir) {
+				out[name] = append(out[name], dir)
+			}
+		}
+		return nil
+	})
+	return out
+}
+
+// sbtUnitsByClass returns the units of the project directories declaring the given test classes (a Scala object's class name ends
+// with `$`; nested classes are matched by their outermost class).
+func sbtUnitsByClass(dirs map[string][]string, classes map[string][]string, names []string) []string {
+	var ids []string
+	for _, n := range names {
+		n = strings.TrimSuffix(n, "$")
+		if i := strings.IndexByte(n, '$'); i >= 0 {
+			n = n[:i]
+		}
+		for _, d := range classes[n] {
+			ids = append(ids, dirs[d]...)
+		}
+	}
+	return scUniq(ids)
 }
 
 // removeSbtReports deletes the test-reports directories below the sbt target directories (both layouts).

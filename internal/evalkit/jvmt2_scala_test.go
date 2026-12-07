@@ -280,3 +280,39 @@ func TestScalaT2Manifest(t *testing.T) {
 		dirs[r.Dir] = true
 	}
 }
+
+// sbt 2 names the report directory after the project's name setting, not its ID (scalachess: project testKit in test-kit/ with
+// name "scalachess-test-kit"): such a report is attributed by the project directory declaring its test classes.
+func TestSbtReportsByTestClassSource(t *testing.T) {
+	root := t.TempDir()
+	dirs := map[string][]string{".": {"sbt::root"}, "core": {"sbt::scalachess"}, "test-kit": {"sbt::testKit"}}
+	writeFile(t, root, "test-kit/src/test/scala/chess/ClockTest.scala", "package chess\n\nimport munit.FunSuite\n\nclass ClockTest extends FunSuite:\n  test(\"x\")(())\n")
+	writeFile(t, root, "test-kit/src/test/scala/format/PgnTest.scala", "package chess\npackage format\n\nfinal class PgnTest extends munit.FunSuite\nobject PgnFixtures\n")
+	writeFile(t, root, "core/src/main/scala/Clock.scala", "package chess\nclass Clock\n")
+	clock := `<testsuite name="chess.ClockTest" tests="2" failures="1" errors="0">
+<testcase classname="chess.ClockTest" name="ticks"><failure message="x"/></testcase>
+<testcase classname="chess.ClockTest" name="starts"/>
+</testsuite>`
+	pgn := `<testsuite name="chess.format.PgnTest" tests="1" failures="0" errors="0"><testcase classname="chess.format.PgnTest" name="parses"/></testsuite>`
+	orphan := `<testsuite name="chess.Elsewhere" tests="1" failures="0" errors="0"><testcase classname="chess.Elsewhere" name="x"/></testsuite>`
+	writeFile(t, root, "target/out/jvm/scala-3.8.1/scalachess-test-kit/test-reports/TEST-chess.ClockTest.xml", clock)
+	writeFile(t, root, "target/out/jvm/scala-3.8.1/scalachess-test-kit/test-reports/TEST-chess.format.PgnTest.xml", pgn)
+	writeFile(t, root, "target/out/jvm/scala-3.8.1/other-name/test-reports/TEST-chess.Elsewhere.xml", orphan)
+	r := T2Repo{Eco: "jvm", Runner: "sbt"}
+	tests, units := r.scReports(root, dirs)
+	want := map[string]string{"sbt::testKit": "failed", "unmapped:.:other-name": "passed"}
+	if !reflect.DeepEqual(units, want) {
+		t.Errorf("units = %v, want %v", units, want)
+	}
+	if tests["sbt::testKit#chess.ClockTest.ticks"] != "failed" || tests["sbt::testKit#chess.format.PgnTest.parses"] != "passed" {
+		t.Errorf("tests = %v", tests)
+	}
+}
+
+func TestSbtUnitsByClassObjectsAndNested(t *testing.T) {
+	dirs := map[string][]string{"a": {"sbt::a"}, "b": {"sbt::b"}}
+	classes := map[string][]string{"x.Spec": {"a"}, "x.Other": {"b"}}
+	if got := sbtUnitsByClass(dirs, classes, []string{"x.Spec$", "x.Spec$Inner", "x.Missing"}); !reflect.DeepEqual(got, []string{"sbt::a"}) {
+		t.Errorf("got %v", got)
+	}
+}
