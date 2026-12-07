@@ -272,6 +272,24 @@ end`,
   def project, do: [app: :a, deps: deps()]
   defp deps, do: [{:jason, "~> 1.4"}] ++ undefined_helper()
 end`,
+		"version helper returning options": `defmodule A.MixProject do
+  use Mix.Project
+  def project, do: [app: :a, deps: [{:core, core_opts()}]]
+  defp core_opts, do: [path: "../core"]
+end`,
+		"version helper with a computed clause": `defmodule A.MixProject do
+  use Mix.Project
+  def project, do: [app: :a, deps: [{:jason, jason_version()}]]
+  if System.get_env("OLD") do
+    defp jason_version, do: "~> 1.0"
+  else
+    defp jason_version, do: System.get_env("JASON_REQ")
+  end
+end`,
+		"undefined version helper": `defmodule A.MixProject do
+  use Mix.Project
+  def project, do: [app: :a, deps: [{:jason, jason_version()}]]
+end`,
 	}
 	for name, mixSrc := range opaqueCases {
 		t.Run(name, func(t *testing.T) {
@@ -307,6 +325,37 @@ end`,
 	}
 	if len(a.Tests) != 1 || a.Tests[0].Whole || a.Tests[0].ID != "test/a_test.exs" {
 		t.Fatalf("expected selective unit for static helper concat, got %+v", a.Tests)
+	}
+
+	// plug: a version requirement chosen at compile time by a local helper whose clauses are all plain strings.
+	trVersion := tree.NewMapTree(map[string]string{
+		"mix.exs": `defmodule A.MixProject do
+  use Mix.Project
+  def project, do: [app: :a, deps: deps()]
+  def deps do
+    [
+      {:plug_crypto, plug_crypto_version()},
+      {:telemetry, "~> 1.0"},
+      {:ex_doc, "~> 0.21", only: :docs}
+    ]
+  end
+
+  if System.get_env("PLUG_CRYPTO_2_0", "true") == "true" do
+    defp plug_crypto_version, do: "~> 1.2 or ~> 2.0"
+  else
+    defp plug_crypto_version do
+      "~> 1.2"
+    end
+  end
+end`,
+		"test/a_test.exs": `defmodule ATest do use ExUnit.Case end`,
+	})
+	a, err = New().Analyze(context.Background(), trVersion, scancache.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Tests) != 1 || a.Tests[0].Whole || a.Tests[0].ID != "test/a_test.exs" {
+		t.Fatalf("expected selective unit for a string version helper, got %+v", a.Tests)
 	}
 }
 

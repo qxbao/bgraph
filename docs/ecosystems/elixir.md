@@ -40,7 +40,8 @@ matches `test_pattern` (default `"*_test.exs"`), and is neither `test_helper.exs
 (`test/support/` or a test-scoped `elixirc_paths` directory).
 
 **Whole-project unit.** When `mix.exs` cannot be lexed cleanly or uses computed (non-literal) `apps_path`, `test_paths`,
-`test_pattern`, `deps:` (expressions outside literal dep tuples and local helper concatenations), or `path:`
+`test_pattern`, `deps:` (expressions outside literal dep tuples and local helper concatenations; a version requirement
+returned by a local zero-argument helper whose every clause is a plain string, as in plug, is literal enough), or `path:`
 dependencies, the project gets a single whole-suite unit `<elixir-all-tests:DIR>` (`Whole: true`) instead of individual
 file units. It is selected whenever anything is selected or widened.
 

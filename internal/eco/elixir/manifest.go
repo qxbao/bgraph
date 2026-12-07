@@ -619,7 +619,7 @@ func evalDepsExpr(expr []exscan.Token, fnBodies map[string][][]exscan.Token, vis
 		}
 		// Term A: literal list `[ ... ]`.
 		if term[0].Kind == exscan.Punct && term[0].Text == "[" && matchingBracketIdx(term, 0) == len(term)-1 {
-			if !parseStrictDepList(term[1:len(term)-1], p) {
+			if !parseStrictDepList(term[1:len(term)-1], fnBodies, p) {
 				return false
 			}
 			continue
@@ -705,7 +705,7 @@ func splitConcatOps(expr []exscan.Token) [][]exscan.Token {
 	return parts
 }
 
-func parseStrictDepList(inner []exscan.Token, p *project) bool {
+func parseStrictDepList(inner []exscan.Token, fnBodies map[string][][]exscan.Token, p *project) bool {
 	// Split top-level comma-separated elements inside `[...]`.
 	var elems [][]exscan.Token
 	start, depth := 0, 0
@@ -733,7 +733,7 @@ func parseStrictDepList(inner []exscan.Token, p *project) bool {
 		if el[0].Kind != exscan.Punct || el[0].Text != "{" {
 			return false
 		}
-		dep, endIdx, dynPath, ok := parseDepTuple(el, 0)
+		dep, endIdx, dynPath, ok := parseDepTuple(el, 0, fnBodies)
 		if !ok || endIdx != len(el)-1 {
 			return false
 		}
@@ -780,8 +780,10 @@ func parseStringList(toks []exscan.Token, i int) ([]string, bool) {
 	return nil, false
 }
 
-// parseDepTuple parses `{:dep, "~> 1.0"}`, `{:core, in_umbrella: true}`, `{:local, path: "../local", ...}`.
-func parseDepTuple(toks []exscan.Token, openIdx int) (dep mixDep, closeIdx int, dynPath bool, ok bool) {
+// parseDepTuple parses `{:dep, "~> 1.0"}`, `{:core, in_umbrella: true}`, `{:local, path: "../local", ...}`, and
+// `{:dep, version()}` where every clause of the local helper version is a plain string (plug: a requirement chosen by an
+// environment variable), which cannot make it a local dependency.
+func parseDepTuple(toks []exscan.Token, openIdx int, fnBodies map[string][][]exscan.Token) (dep mixDep, closeIdx int, dynPath bool, ok bool) {
 	j := skipNewlines(toks, openIdx+1)
 	if j >= len(toks) || toks[j].Kind != exscan.Atom || toks[j].Decoded == "" {
 		return mixDep{}, openIdx, false, false
@@ -822,6 +824,8 @@ func parseDepTuple(toks []exscan.Token, openIdx int) (dep mixDep, closeIdx int, 
 		if first < len(inner) && inner[first].Kind == exscan.String {
 			// `{:pkg, "~> 1.0", ...}` — version requirement implies a Mix dep tuple.
 			hasLocalOrDepMarker = true
+		} else if first < len(inner) && stringHelperCall(inner[first:], fnBodies) {
+			hasLocalOrDepMarker = true
 		}
 	}
 	for k := 0; k < len(inner); k++ {
@@ -856,6 +860,32 @@ func parseDepTuple(toks []exscan.Token, openIdx int) (dep mixDep, closeIdx int, 
 		dep.external = true
 	}
 	return dep, end, dynPath, true
+}
+
+// stringHelperCall reports whether toks starts with a call of a local zero-argument helper (`name()` or `name`) that ends
+// the tuple element and whose every clause body is one plain (non-interpolated) string.
+func stringHelperCall(toks []exscan.Token, fnBodies map[string][][]exscan.Token) bool {
+	if len(toks) == 0 || toks[0].Kind != exscan.Word {
+		return false
+	}
+	n := 1
+	if len(toks) >= 3 && toks[1].Kind == exscan.Punct && toks[1].Text == "(" && toks[2].Kind == exscan.Punct && toks[2].Text == ")" {
+		n = 3
+	}
+	if rest := skipNewlines(toks, n); rest < len(toks) && (toks[rest].Kind != exscan.Punct || toks[rest].Text != ",") {
+		return false
+	}
+	clauses := fnBodies[toks[0].Text]
+	if len(clauses) == 0 {
+		return false
+	}
+	for _, cl := range clauses {
+		cl = trimMixNewlines(cl)
+		if len(cl) != 1 || cl[0].Kind != exscan.String || exscan.HasInterpolation(cl[0].Text) {
+			return false
+		}
+	}
+	return true
 }
 
 // canonicalFingerprint returns a normalized token fingerprint of Elixir source ignoring comments and blank lines.
