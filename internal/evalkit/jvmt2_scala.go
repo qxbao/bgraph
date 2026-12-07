@@ -564,11 +564,12 @@ var scCompileErrRe = regexp.MustCompile(`(?i)compil\w* failed|Compilation failur
 func (r T2Repo) scCommand(root string, dirs map[string][]string, only []string) (string, []string) {
 	if r.Runner == jvm.RunnerSbt {
 		args := append([]string{"-batch"}, r.Args...)
-		whole := []string{"test"} // the root project's test, which runs every aggregated project's tests
+		task := sbtTestTask(root)
+		whole := []string{task} // the root project's test, which runs every aggregated project's tests
 		if len(r.Targets) > 0 {
 			whole = nil
 			for _, p := range r.Targets {
-				whole = append(whole, p+"/test")
+				whole = append(whole, p+"/"+task)
 			}
 		}
 		if only == nil {
@@ -581,7 +582,7 @@ func (r T2Repo) scCommand(root string, dirs map[string][]string, only []string) 
 			if !ok || proj == "" {
 				return sbtExe(), append(args, whole...) // whole-build or unmapped unit: the whole suite
 			}
-			tasks = append(tasks, proj+"/test")
+			tasks = append(tasks, proj+"/"+task)
 		}
 		return sbtExe(), append(args, scUniq(tasks)...)
 	}
@@ -612,6 +613,22 @@ func (r T2Repo) scCommand(root string, dirs map[string][]string, only []string) 
 		args = append(args, t)
 	}
 	return millExe(root), args
+}
+
+// sbtTestTask is the task that runs every test of a project: sbt 2 made test incremental (it skips test classes that passed
+// before and whose dependencies Zinc sees unchanged, which would hide red tests from the oracle) and added testFull.
+func sbtTestTask(root string) string {
+	b, err := os.ReadFile(filepath.Join(root, "project", "build.properties"))
+	if err != nil {
+		return "test"
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(k) == "sbt.version" && strings.HasPrefix(strings.TrimSpace(v), "2.") {
+			return "testFull"
+		}
+	}
+	return "test"
 }
 
 // sbtExe is the sbt launcher: $BGRAPH_EVAL_SBT, else sbt on PATH.

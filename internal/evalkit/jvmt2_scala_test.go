@@ -219,6 +219,15 @@ func TestScCommand(t *testing.T) {
 	if _, args := sbt.scCommand(root, nil, []string{"sbt::core", "unmapped:other"}); !reflect.DeepEqual(args, []string{"-batch", "-Dfoo=1", "test"}) {
 		t.Errorf("sbt only with an unmapped unit must run the whole suite: %v", args)
 	}
+	sbt2 := t.TempDir()
+	os.MkdirAll(filepath.Join(sbt2, "project"), 0o755)
+	os.WriteFile(filepath.Join(sbt2, "project", "build.properties"), []byte("# x\nsbt.version = 2.1.2\n"), 0o644)
+	if _, args := sbt.scCommand(sbt2, nil, nil); !reflect.DeepEqual(args, []string{"-batch", "-Dfoo=1", "testFull"}) {
+		t.Errorf("sbt 2 whole (test is incremental there): %v", args)
+	}
+	if _, args := sbt.scCommand(sbt2, nil, []string{"sbt::testKit"}); !reflect.DeepEqual(args, []string{"-batch", "-Dfoo=1", "testKit/testFull"}) {
+		t.Errorf("sbt 2 only: %v", args)
+	}
 
 	t.Setenv("BGRAPH_EVAL_MILL", "")
 	mill := T2Repo{Eco: "jvm", Runner: "mill", Args: []string{"-i", "-k"}}
