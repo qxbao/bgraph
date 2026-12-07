@@ -1,6 +1,7 @@
 package evalkit
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -173,5 +174,26 @@ func TestDartTestOn(t *testing.T) {
 	src := "// comment\n@TestOn('browser')\nlibrary;\n"
 	if m := dartTestOn.FindStringSubmatch(src); m == nil || m[1] != "'browser'" {
 		t.Fatalf("match = %v", m)
+	}
+}
+
+// provider: `flutter test` rewrites analysis_options.yaml on every run, at R too. Such writes are restored without making the
+// mutant an error; a write the unmutated suite does not make still is one.
+func TestDartWritesKnown(t *testing.T) {
+	base := porcelainPaths(" M packages/provider/analysis_options.yaml\n")
+	if !reflect.DeepEqual(base, []string{"packages/provider/analysis_options.yaml"}) {
+		t.Fatalf("porcelainPaths = %v", base)
+	}
+	if !dartWritesKnown(porcelainPaths(" M packages/provider/analysis_options.yaml\n"), base) {
+		t.Error("a write the baseline also makes must be tolerated")
+	}
+	if dartWritesKnown(porcelainPaths(" M packages/provider/analysis_options.yaml\n?? packages/provider/melos.yaml\n"), base) {
+		t.Error("a new write must still be an error")
+	}
+	if dartWritesKnown(porcelainPaths("R  a.dart -> \"b c.dart\"\n"), []string{"a.dart"}) {
+		t.Error("a rename to a new path must still be an error")
+	}
+	if got := porcelainPaths("R  a.dart -> \"b c.dart\"\r\n"); !reflect.DeepEqual(got, []string{"a.dart", "b c.dart"}) {
+		t.Errorf("rename paths = %v", got)
 	}
 }

@@ -526,6 +526,15 @@ func (r T2Repo) buildOracleDart(ctx context.Context, cfg *T2Config, store *Oracl
 		return err
 	}
 	cfg.logf("%s: Dart baseline %d suites, %d tests, %d broken, %d flaky", r.Name, baseline.Files, baseline.Tests, len(baseline.Failing), len(baseline.Flaky))
+	// Files the unmutated suite itself writes (provider: `flutter test` rewrites analysis_options.yaml on every run) are restored
+	// after each mutant run without making it an error; only writes the baseline does not make are.
+	baseSummary, baseDirty, err := r.dartRestoreTree(ctx, root)
+	if err != nil {
+		return err
+	}
+	if len(baseDirty) > 0 {
+		cfg.logf("%s: the suite at R writes into the checkout (restored after every run): %s", r.Name, short(baseSummary))
+	}
 	excluded := map[string]bool{}
 	for _, keys := range baseline.FailingTests {
 		for _, k := range keys {
@@ -555,9 +564,9 @@ func (r T2Repo) buildOracleDart(ctx context.Context, cfg *T2Config, store *Oracl
 		}
 		// A test may write into the checkout (a mutated `melos init` targets the working directory): restore tracked files and
 		// remove new untracked ones (ignored files such as .dart_tool/ stay), and record the run as an error.
-		if dirty, err := r.dartRestoreTree(ctx, root); err != nil {
+		if dirty, paths, err := r.dartRestoreTree(ctx, root); err != nil {
 			return err
-		} else if dirty != "" {
+		} else if dirty != "" && !dartWritesKnown(paths, baseDirty) {
 			rec.Status, rec.Red, rec.RedUnconfirmed = "error", nil, nil
 			rec.Detail = "the mutant's tests wrote into the checkout (restored): " + dirty
 		}
@@ -642,21 +651,52 @@ func (r T2Repo) dartMutantVerdict(ctx context.Context, c *dartContainer, root st
 
 // dartRestoreTree checks the checkout after a mutant run (the mutated file is already restored). It returns the
 // porcelain status when tests changed it, after restoring tracked files and removing untracked, non-ignored files.
-func (r T2Repo) dartRestoreTree(ctx context.Context, root string) (string, error) {
+func (r T2Repo) dartRestoreTree(ctx context.Context, root string) (string, []string, error) {
 	st, err := git(ctx, root, "status", "--porcelain")
 	if err != nil || strings.TrimSpace(st) == "" {
-		return "", err
+		return "", nil, err
 	}
 	if _, err := git(ctx, root, "checkout", "-q", "--", "."); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if _, err := git(ctx, root, "clean", "-q", "-f", "-d"); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if after, err := git(ctx, root, "status", "--porcelain"); err != nil || strings.TrimSpace(after) != "" {
-		return "", fmt.Errorf("could not restore %s: %v %s", root, err, after)
+		return "", nil, fmt.Errorf("could not restore %s: %v %s", root, err, after)
 	}
-	return lastBytes(strings.TrimSpace(st), 300), nil
+	return lastBytes(strings.TrimSpace(st), 300), porcelainPaths(st), nil
+}
+
+// porcelainPaths returns the paths of `git status --porcelain` output (both sides of a rename).
+func porcelainPaths(st string) []string {
+	var out []string
+	for line := range strings.SplitSeq(st, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if len(line) < 4 {
+			continue
+		}
+		p := line[3:]
+		if from, to, ok := strings.Cut(p, " -> "); ok {
+			out = append(out, strings.Trim(from, `"`), strings.Trim(to, `"`))
+			continue
+		}
+		out = append(out, strings.Trim(p, `"`))
+	}
+	return out
+}
+
+// dartWritesKnown reports whether every path a mutant run wrote is one the unmutated suite also writes.
+func dartWritesKnown(paths, baseline []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	for _, p := range paths {
+		if !slices.Contains(baseline, p) {
+			return false
+		}
+	}
+	return true
 }
 
 // dartMissingSuites returns the baseline suites absent from a run.
