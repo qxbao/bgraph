@@ -407,13 +407,20 @@ Real-repository runs for ecosystems added after the local evaluations (first Eli
 developer machine: `.github/workflows/verify-eval.yml` runs on a push to the `verify` branch or by hand (inputs: ecosystems,
 shards per repository, repository filter). A `plan` job turns `evalkit/manifest/t2-<eco>.json` into one job per repository and
 shard; each job clones the repository at its pinned R, installs the toolchain the manifest's `toolchain` map pins, and runs
-`bgraph-eval t2 --ecosystem <eco> --repos <repo> --shard K/N --run-tests --budget 240m`. A `report` job merges the shards with
+`bgraph-eval t2 --ecosystem <eco> --repos <repo> --shard K/N --run-tests --budget 200m`. A `report` job merges the shards with
 `bgraph-eval t2-merge` and writes the step summary. It fails when a mutant the full suite kills is missed by bgraph's selection
 (exit 1) or when a repository has no evidence (an error, or no killed mutant; exit 3).
 
 Sharding: every shard generates the same seeded mutant list and keeps the mutants whose index i satisfies i mod N = K-1, aiming
 at ceil(`mutants`/N) killed ones, so the shards partition one mutant set and their oracles concatenate. The workflow header lists
 the steps to plug in another ecosystem.
+
+The default ecosystem list is `elixir,zig,scala,rust-dyn,dart-dyn`. `scala` is the JVM oracle on sbt and Mill builds (repos with eco
+`jvm` and a `runner`; their `jdk` and `runner` fields feed the toolchain setup). A `<base>-dyn` name runs one unsharded job
+per repository of `t2-<base>-dyn.json`: the static oracle of that manifest, then `bgraph-eval <base>dyn t2` (hybrid T2 of the
+dynamic layer; exit 3 when it drops a test the full suite turned red) and `<base>dyn guard` (guard rate over the 300
+first-parent commits ending at R). The report job merges the static results of every job with `t2-merge` and the hybrid ones
+with `<base>dyn t2 --render`, and fails on a violation from either.
 
 ### Elixir T2
 
