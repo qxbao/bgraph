@@ -4,7 +4,7 @@
 //	bgraph-eval t1       --tasks tasks.jsonl --manifest evalkit/manifest/node.json --work DIR --out DIR [--jobs 4] [--max-per-repo 40]
 //	bgraph-eval quick    --tasks tasks.jsonl --work DIR --out DIR [--t2-dir DIR (check T2 against the cached oracle if present)] [--manifest ...] [--regressions evalkit/manifest/node-regressions.txt] [--per-repo 4] [--commits 20] [--checkout] [--serial]
 //	bgraph-eval baseline prep|score --tasks tasks.jsonl --work DIR --out DIR [--tools codegraph,graphify,gitnexus]   (0b control)
-//	bgraph-eval t2       [--run-tests] [--ecosystem node|rust|python|ruby|swift|dart] [--budget 90m] [--dir DIR (default $BGRAPH_EVAL_DIR/t2)] [--manifest evalkit/manifest/t2.json] [--repos zod,hono,dayjs] [--out DIR]
+//	bgraph-eval t2       [--run-tests] [--ecosystem node|rust|python|ruby|swift|dart|elixir|zig] [--budget 90m] [--shard K/N] [--dir DIR (default $BGRAPH_EVAL_DIR/t2)] [--manifest evalkit/manifest/t2.json] [--repos zod,hono,dayjs] [--out DIR]
 //	bgraph-eval rust-locate --tasks tasks-rust.jsonl --work DIR [--out locate.json] [--examples 3]   (locate Rust FAIL_TO_PASS tests in the P trees)
 //	bgraph-eval jvm-locate|dotnet-locate|go-locate|php-locate|swift-locate --tasks tasks-<eco>.jsonl --work DIR [--out locate.json] [--examples 3]   (locate FAIL_TO_PASS tests in the P trees)
 //	bgraph-eval jvm-gib|jvm-provider --tasks tasks-jvm.jsonl --work DIR --out DIR   (JVM: superset check against gitflow-incremental-builder; Maven reactor and Gradle projects against bgraph units)
@@ -14,6 +14,7 @@
 //	bgraph-eval py-locate --tasks tasks-python.jsonl --work DIR [--out locate.json] [--examples 3]   (locate Python FAIL_TO_PASS tests in the P trees)
 //	bgraph-eval cargometa --tasks tasks-rust.jsonl --work DIR [--out DIR] [--per-repo 5] [--repos a/b,c/d]   (bgraph Rust analysis vs cargo metadata)
 //	bgraph-eval lockdiff --format pnpm|npm|cargo|uv|poetry|yarn|bun --repos a__b[:lockfile],... [--commits 25] [--out DIR] [--jobs 1] [--pnpm CMD]   (lockfile closures vs the package manager; gate L1)
+//	bgraph-eval t2-merge --out DIR DIR|t2.json...   (merge the t2.json of sharded CI runs; exit 1 on a violation, 3 when evidence is missing)
 //	bgraph-eval replay   --repo URL [--repo URL...] --commits 100 --manifest ... --work DIR --out DIR
 package main
 
@@ -60,6 +61,13 @@ func main() {
 	case "t2":
 		var code int
 		code, err = cmdT2(ctx, os.Args[2:])
+		if err == nil && code != 0 {
+			stop()
+			os.Exit(code)
+		}
+	case "t2-merge":
+		var code int
+		code, err = cmdT2Merge(os.Args[2:])
 		if err == nil && code != 0 {
 			stop()
 			os.Exit(code)
@@ -629,10 +637,18 @@ func cmdT2(ctx context.Context, args []string) (int, error) {
 	rebase := fs.Bool("rebaseline", false, "re-run the 3-run baseline")
 	rebuild := fs.Bool("rebuild", false, "re-run every mutant, even those already in the oracle")
 	reconf := fs.Bool("reconfirm", false, "re-confirm unconfirmed killed mutants by re-running only the red files (2 runs)")
-	eco := fs.String("ecosystem", "node", "node | rust | python | jvm | dotnet | go | php | ruby | swift | cpp | dart (non-Node default --dir <$BGRAPH_EVAL_DIR>/t2/<eco> and --manifest evalkit/manifest/t2-<eco>.json)")
+	eco := fs.String("ecosystem", "node", "node | rust | python | jvm | dotnet | go | php | ruby | swift | cpp | dart | elixir | zig (non-Node default --dir <$BGRAPH_EVAL_DIR>/t2/<eco> and --manifest evalkit/manifest/t2-<eco>.json)")
 	budget := fs.Duration("budget", 0, "rust/python/swift/cpp/dart: stop starting new mutants after this long (0 = no limit)")
+	shard := fs.String("shard", "", "K/N: run only shard K of N of each repo's mutants (CI; ecosystems in evalkit.T2ShardEcos); merge the shards with t2-merge")
 	fs.Parse(args)
-	if *eco == "rust" || *eco == "python" || *eco == "jvm" || *eco == "dotnet" || *eco == "go" || *eco == "php" || *eco == "ruby" || *eco == "swift" || *eco == "cpp" || *eco == "dart" {
+	sk, sn, err := evalkit.ParseShard(*shard)
+	if err != nil {
+		return 2, err
+	}
+	if sn > 1 && !evalkit.T2ShardEcos[*eco] {
+		return 2, fmt.Errorf("--shard is not supported for --ecosystem %s", *eco)
+	}
+	if *eco == "rust" || *eco == "python" || *eco == "jvm" || *eco == "dotnet" || *eco == "go" || *eco == "php" || *eco == "ruby" || *eco == "swift" || *eco == "cpp" || *eco == "dart" || *eco == "elixir" || *eco == "zig" {
 		dirSet, manSet := false, false
 		fs.Visit(func(f *flag.Flag) {
 			dirSet = dirSet || f.Name == "dir"
@@ -669,7 +685,7 @@ func cmdT2(ctx context.Context, args []string) (int, error) {
 	if *budget > 0 {
 		dl = time.Now().Add(*budget)
 	}
-	qr, err := evalkit.RunT2(ctx, evalkit.T2Config{Dir: *dir, Out: *out, Manifest: man, Repos: sel, RunTests: *run, Rebaseline: *rebase, Rebuild: *rebuild, Reconfirm: *reconf, Log: lg, Deadline: dl})
+	qr, err := evalkit.RunT2(ctx, evalkit.T2Config{Dir: *dir, Out: *out, Manifest: man, Repos: sel, RunTests: *run, Rebaseline: *rebase, Rebuild: *rebuild, Reconfirm: *reconf, Log: lg, Deadline: dl, Shard: sk, Shards: sn})
 	if err != nil {
 		return 2, err
 	}

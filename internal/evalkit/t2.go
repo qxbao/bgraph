@@ -57,6 +57,12 @@ type T2Repo struct {
 
 	Packages []string `json:"packages,omitempty"` // dart: package directories whose whole `dart test` suites the oracle runs ("." = root)
 	Image    string   `json:"image,omitempty"`    // dart: Docker image of the toolchain (pinned by digest)
+
+	// Toolchain pins the toolchain versions CI installs for this repo (e.g. {"zig": "0.15.2"}, {"elixir": "1.19", "otp": "28"}); the
+	// verify-eval workflow passes them to the setup actions. Steps (zig): the `zig build` test steps the oracle runs (default: every
+	// step whose name starts with "test", from `zig build -l`).
+	Toolchain map[string]string `json:"toolchain,omitempty"`
+	Steps     []string          `json:"steps,omitempty"`
 }
 
 // T2Manifest is the T2 repo manifest.
@@ -478,7 +484,11 @@ type T2Config struct {
 	Rebuild    bool      // drop the repo's oracle cache, re-run every mutation
 	Reconfirm  bool      // re-confirm killed mutations not yet confirmed (re-run just the red files), without re-running the full suite
 	Deadline   time.Time // rust: stop starting new mutants after this time (zero = no limit)
-	Log        func(format string, a ...any)
+	// Shard K of Shards (1-based; Shards <= 1 = no sharding): only the mutants whose index i in the generated list has
+	// i % Shards == Shard-1 run, and the killed-mutant target shrinks accordingly (see shardMutants). Only ecosystems in
+	// T2ShardEcos support it.
+	Shard, Shards int
+	Log           func(format string, a ...any)
 }
 
 func (c *T2Config) logf(f string, a ...any) {
@@ -616,6 +626,10 @@ func (r T2Repo) BuildOracle(ctx context.Context, cfg *T2Config, store *OracleSto
 		return r.buildOraclePHP(ctx, cfg, store, have)
 	case "dart":
 		return r.buildOracleDart(ctx, cfg, store, have)
+	case "elixir":
+		return r.buildOracleElixir(ctx, cfg, store, have)
+	case "zig":
+		return r.buildOracleZig(ctx, cfg, store, have)
 	}
 	root := filepath.Join(cfg.Dir, r.Dir)
 	if err := r.ensureClean(ctx, root); err != nil {
@@ -836,6 +850,13 @@ func (r T2Repo) CheckMutant(ctx context.Context, ix *bgraph.Index, root, idxDir 
 	case "php", "swift", "cpp", "dart":
 		ck.Changed = sel.Changed
 		return ck
+	case "elixir":
+		ck.Changed = sel.Changed
+		return ck
+	case "zig":
+		ck.Changed = sel.Changed
+		ck.Missed = zigMissed(sel, rec.Red)
+		return ck
 	}
 	diagFor := ck.Missed
 	if len(diagFor) == 0 && len(ck.NativeOnly) > 0 {
@@ -962,7 +983,7 @@ func (r T2Repo) checkAll(ctx context.Context, cfg *T2Config, root string, recs [
 		return
 	}
 	defer ix.Close()
-	if r.Eco == "rust" || r.Eco == "python" || r.Eco == "jvm" || r.Eco == "dotnet" || r.Eco == "go" || r.Eco == "ruby" || r.Eco == "swift" || r.Eco == "cpp" || r.Eco == "dart" {
+	if r.Eco == "rust" || r.Eco == "python" || r.Eco == "jvm" || r.Eco == "dotnet" || r.Eco == "go" || r.Eco == "ruby" || r.Eco == "swift" || r.Eco == "cpp" || r.Eco == "dart" || r.Eco == "elixir" || r.Eco == "zig" {
 		if b, err := os.ReadFile(filepath.Join(cfg.Dir, "mutants-"+r.Dir+".json")); err == nil {
 			var c struct {
 				Mutants []T2Mutant `json:"mutants"`
