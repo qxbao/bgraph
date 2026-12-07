@@ -51,6 +51,19 @@ func RunDartDynT2(ctx context.Context, cfg DynEvalConfig, only map[string]bool) 
 		res.Error = err.Error()
 		return res
 	}
+	// The toolchain may rewrite tracked files (provider: Flutter rewrites analysis_options.yaml); record refuses a tree that
+	// differs from HEAD, and such a write is not part of R. Restore tracked files only: the package config pub get made is
+	// excluded from the snapshot (DynClone) and must stay.
+	if st, err := git(ctx, cfg.clone(), "status", "--porcelain", "--untracked-files=no"); err != nil {
+		res.Error = err.Error()
+		return res
+	} else if strings.TrimSpace(st) != "" {
+		if _, err := git(ctx, cfg.clone(), "checkout", "-q", "--", "."); err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		cfg.logf("%s: pub get rewrote tracked files (restored before recording): %s", r.Name, lastBytes(strings.TrimSpace(st), 300))
+	}
 	opts := cfg.Opts
 	opts.StateDir = filepath.Join(cfg.Work, "state", r.Dir)
 	ix, err := bgraph.Open(ctx, cfg.clone(), opts)
