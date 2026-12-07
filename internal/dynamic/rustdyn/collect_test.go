@@ -401,16 +401,16 @@ func TestProbeFingerprintAndFlags(t *testing.T) {
 	if p1.Sysroot == p2.Sysroot {
 		t.Fatal("expected distinct sysroots")
 	}
-	if Fingerprint(p1, nil, nil) != Fingerprint(p2, nil, nil) {
+	if Fingerprint(p1, nil, nil, nil) != Fingerprint(p2, nil, nil, nil) {
 		t.Fatal("Fingerprint must not depend on Sysroot installation path")
 	}
-	if Fingerprint(p1, nil, []string{"RUSTFLAGS=-C opt-level=2"}) == Fingerprint(p1, nil, nil) {
+	if Fingerprint(p1, nil, []string{"RUSTFLAGS=-C opt-level=2"}, nil) == Fingerprint(p1, nil, nil, nil) {
 		t.Fatal("Fingerprint must reflect RUSTFLAGS")
 	}
-	if Fingerprint(p1, nil, []string{"CARGO_PROFILE_TEST_OPT_LEVEL=1"}) == Fingerprint(p1, nil, nil) {
+	if Fingerprint(p1, nil, []string{"CARGO_PROFILE_TEST_OPT_LEVEL=1"}, nil) == Fingerprint(p1, nil, nil, nil) {
 		t.Fatal("Fingerprint must reflect CARGO_PROFILE_*")
 	}
-	if Fingerprint(p1, []string{"--features", "serde"}, nil) == Fingerprint(p1, nil, nil) {
+	if Fingerprint(p1, []string{"--features", "serde"}, nil, nil) == Fingerprint(p1, nil, nil, nil) {
 		t.Fatal("Fingerprint must reflect BuildArgs")
 	}
 

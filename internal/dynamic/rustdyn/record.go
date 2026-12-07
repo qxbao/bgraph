@@ -192,6 +192,9 @@ func RecordOf(o Outcome, t tree.Tree, root, env, commit string, now time.Time, d
 			rel := m.rel(a)
 			f, ok := m.tracked(rel)
 			if !ok {
+				if untrackedLock(rel) {
+					continue
+				}
 				if rel == "" {
 					rel = a
 				}
@@ -318,6 +321,9 @@ func ListRecordOf(tg *Target, t tree.Tree, root, env, commit string, now time.Ti
 		rel := m.rel(a)
 		f, ok := m.tracked(rel)
 		if !ok {
+			if untrackedLock(rel) {
+				continue
+			}
 			if rel == "" {
 				rel = a
 			}
@@ -365,3 +371,7 @@ func dedupe(s []string) []string {
 	}
 	return out
 }
+
+// untrackedLock reports whether rel, a repository file the build depends on but git does not track, is a Cargo.lock: its
+// content is part of the environment fingerprint (LockFiles), so a change makes the records unusable rather than stale.
+func untrackedLock(rel string) bool { return rel != "" && path.Base(rel) == "Cargo.lock" }

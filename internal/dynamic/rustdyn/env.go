@@ -8,17 +8,22 @@ package rustdyn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/qxbao/bgraph/internal/dynamic"
+	"github.com/qxbao/bgraph/internal/tree"
 )
 
 // Eco is the ecosystem name of the records (internal/eco/rust.Name).
@@ -361,16 +366,74 @@ func envVarLines(extra []string) []string {
 }
 
 // Fingerprint is the environment fingerprint of the Rust layer: the collector, the cargo/rustc probe, the build-affecting
-// environment variables, and the recording's extra build arguments. Selection uses no extra build arguments (bgraph's `cargo test`
-// commands carry none beyond runner_args, which are mixed via mixEnv), so records made with --build-args are usable only when
-// recorded under matching flags. Crate dependency state is pinned in each record's dependencies (Cargo.toml, Cargo.lock,
-// .cargo/config.toml), whose changes the guard refuses.
-func Fingerprint(p Probe, buildArgs, extra []string) string {
+// environment variables, the recording's extra build arguments, and the untracked lockfiles (LockFiles). Selection uses no extra
+// build arguments (bgraph's `cargo test` commands carry none beyond runner_args, which are mixed via mixEnv), so records made with
+// --build-args are usable only when recorded under matching flags. Crate dependency state is pinned in each record's dependencies
+// (Cargo.toml, a tracked Cargo.lock, .cargo/config.toml), whose changes the guard refuses; an untracked Cargo.lock, which no diff
+// shows, is pinned here instead.
+func Fingerprint(p Probe, buildArgs, extra []string, locks map[string]string) string {
 	lines := append(p.Lines(), envVarLines(extra)...)
 	if len(buildArgs) > 0 {
 		lines = append(lines, "build-args "+strings.Join(buildArgs, "\x1f"))
 	}
-	return dynamic.Fingerprint(CollectorID, lines, nil)
+	return dynamic.Fingerprint(CollectorID, lines, locks)
+}
+
+// LockFiles returns the digests of the untracked Cargo.lock files on disk under root that govern the packages of t (the nearest
+// Cargo.lock in a package's directory or an ancestor; manifests under a target/ directory are build output). Libraries often do
+// not commit Cargo.lock: their tests run with the dependency versions resolved on disk, which a change of the lockfile alters
+// without any diff, so its content keys the environment. A package governed by neither a tracked nor an on-disk lockfile is an
+// error: its dependency versions are not pinned until cargo resolves them (`cargo generate-lockfile`); Unpinned lists them.
+func LockFiles(root string, t tree.Tree) (map[string]string, error) {
+	locks, unpinned := lockFiles(root, t)
+	if len(unpinned) > 0 {
+		return nil, fmt.Errorf("%s: no Cargo.lock tracked or on disk (run cargo generate-lockfile): the dependency versions of its tests are not pinned", unpinned[0])
+	}
+	return locks, nil
+}
+
+// Unpinned returns the manifests of t's packages that no tracked or on-disk Cargo.lock governs.
+func Unpinned(root string, t tree.Tree) []string {
+	_, unpinned := lockFiles(root, t)
+	return unpinned
+}
+
+func lockFiles(root string, t tree.Tree) (map[string]string, []string) {
+	var unpinned []string
+	out := map[string]string{}
+	seen := map[string]bool{}
+	for _, f := range t.Files() {
+		if path.Base(f) != "Cargo.toml" || slices.Contains(strings.Split(path.Dir(f), "/"), "target") {
+			continue
+		}
+		d := path.Dir(f)
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		found := false
+		for dir := d; ; dir = path.Dir(dir) {
+			rel := path.Join(dir, "Cargo.lock")
+			if t.Has(rel) {
+				found = true // tracked: pinned by the records' dependencies, and a change is refused by the guard
+				break
+			}
+			if b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
+				h := sha256.Sum256(b)
+				out[rel] = hex.EncodeToString(h[:])
+				found = true
+				break
+			}
+			if dir == "." {
+				break
+			}
+		}
+		if !found {
+			unpinned = append(unpinned, f)
+		}
+	}
+	slices.Sort(unpinned)
+	return out, unpinned
 }
 
 // rustEnv returns the environment of cargo/rustc/test processes, stripping LLVM_PROFILE_FILE so the collector controls where

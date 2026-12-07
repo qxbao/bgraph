@@ -87,7 +87,7 @@ func (ix *Index) ecoEnv(ctx context.Context, eco string, rf *rules.File, t tree.
 		env, err = ix.goFingerprint(ctx, rf)
 		return env, godyn.CollectorID, err
 	case rustdyn.Eco:
-		env, err = ix.rustFingerprint(ctx, rf)
+		env, err = ix.rustFingerprint(ctx, rf, t)
 		return env, rustdyn.CollectorID, err
 	case dartdyn.Eco:
 		// Dart/Flutter records carry the environment of their package (its .dart_tool/package_config.json and runner): see dartUnitEnvs.
