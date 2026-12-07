@@ -2,6 +2,7 @@ package evalkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -91,7 +92,15 @@ func RunDartDynT2(ctx context.Context, cfg DynEvalConfig, only map[string]bool) 
 			st, err = ix.Select(ctx, bgraph.Change{Base: r.R, Head: commit, Dynamic: bgraph.DynamicOff})
 		}
 		if err == nil {
-			hy, err = ix.Select(ctx, bgraph.Change{Base: r.R, Head: commit, Dynamic: bgraph.DynamicOn})
+			// The layer's compile check runs dart analyze on the working tree and refuses when it differs from the head
+			// tree: put the mutated file on disk, as it is when a developer selects for their own change.
+			var restore func() string
+			if restore, err = cfg.applyMutant(ctx, idx, o.Mutant); err == nil {
+				hy, err = ix.Select(ctx, bgraph.Change{Base: r.R, Head: commit, Dynamic: bgraph.DynamicOn})
+				if why := restore(); why != "" && err == nil {
+					err = errors.New(why)
+				}
+			}
 		}
 		if err != nil {
 			m.Error = err.Error()
