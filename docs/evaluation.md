@@ -77,6 +77,30 @@ oracles that never come from the collector: mutation (the whole suite on each mu
 records made once or fresh at each parent, an equality assertion on commits without a widened unit, and verification of
 every narrowed commit by running the removed units.
 
+#### Rust and Dart dynamic layers
+
+The Rust (per test function) and Dart/Flutter (per test file) layers are evaluated with `bgraph-eval rustdyn` and
+`bgraph-eval dartdyn`, built to run on CI runners with the real toolchains (Rust stable with `llvm-tools-preview`; Dart
+stable; Flutter stable). The repositories are in `evalkit/manifest/t2-rust-dyn.json` and `t2-dart-dyn.json`
+(bytes and semver; petitparser and the Flutter package provider).
+
+- **Hybrid mutation (`t2`).** The static T2 oracle of the same manifest comes first (`bgraph-eval t2 --ecosystem
+  rust|dart`; Dart with `"image": "native"`, which runs `dart test` or, for a package that depends on the Flutter SDK,
+  `flutter test` on the host instead of in Docker). In its own clone at R, the layer records once; then, for every killed
+  mutant, the selection R→M is made with the layer off and on. Dart's unit is the test file, which is also the oracle's
+  unit: a violation is a red file the static selection runs and the hybrid selection drops. Rust's layer filters test
+  functions inside a Cargo target, so each red lib, bin or integration-test target is rerun alone on the mutated tree
+  (and once at R, whose failures are excluded): a violation is a red target dropped by the hybrid selection, or a failing
+  function of a filtered target that it does not keep. A red target without a failing function (a crash, a compile error)
+  that the layer filtered is reported as unattributed and checked by hand. The report also counts the removed test
+  functions or files, the filtered and compile-only targets, and why the layer was skipped. `--shard K/N` splits the
+  killed mutants (each shard records on its own); `--render --from` merges the shards' `t2.json`. The command exits 3 on a
+  violation.
+- **Guard rate (`guard`).** Over the 300 first-parent commits ending at R, the selection parent→commit with the layer on
+  and no records: accepted (every guard passed, the layer stopped at "no records"), refused (the reasons grouped by
+  prefix: full selection, widening, file status or mode, build script, declarations outside function bodies,
+  `// @dart=` or `coverage:ignore` comments, non-source files…), or inactive (no narrowable unit selected).
+
 ### Lockfile differential check
 
 A lockfile format is enabled at [level L1](lockfiles.md) only after this check: for sampled lockfile commits of real
