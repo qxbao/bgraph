@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -156,13 +157,20 @@ func killTree(cmd *exec.Cmd) {
 	cmd.Process.Kill()
 }
 
-// runProc runs name args in dir; on timeout kills the whole process tree. Returns stdout and the stderr tail.
+// pipeWaitDelay bounds how long Wait waits for the output pipes once the command has exited or been killed: a descendant
+// that left the process group (a build server daemon, a process a test spawned with setsid) may hold them open forever.
+var pipeWaitDelay = time.Minute // a variable for tests
+
+// runProc runs name args in dir in its own process group (unix); on timeout or cancellation it kills the whole group (the
+// tree on Windows). Returns stdout and the stderr tail.
 func runProc(ctx context.Context, dir string, env []string, timeout time.Duration, name string, args ...string) (stdout string, tail string, timedOut bool, err error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.WaitDelay = pipeWaitDelay
+	setProcGroup(cmd)
 	if err = cmd.Start(); err != nil {
 		return "", "", false, err
 	}
@@ -174,12 +182,15 @@ func runProc(ctx context.Context, dir string, env []string, timeout time.Duratio
 	case err = <-done:
 	case <-t.C:
 		timedOut = true
-		killTree(cmd)
+		killGroup(cmd)
 		err = <-done
 	case <-ctx.Done():
-		killTree(cmd)
+		killGroup(cmd)
 		<-done
 		return "", "", false, ctx.Err()
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the command itself exited successfully; only a leftover descendant held the pipes
 	}
 	tail = errb.String()
 	if len(tail) > 1500 {

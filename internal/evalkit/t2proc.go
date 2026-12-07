@@ -3,6 +3,7 @@ package evalkit
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ func runGroup(ctx context.Context, dir string, env []string, timeout time.Durati
 	cmd.Env = append(os.Environ(), env...)
 	buf := &tailBuffer{max: maxOut}
 	cmd.Stdout, cmd.Stderr = buf, buf
+	cmd.WaitDelay = pipeWaitDelay
 	setProcGroup(cmd)
 	if err = cmd.Start(); err != nil {
 		return "", false, err
@@ -47,6 +49,9 @@ func runGroup(ctx context.Context, dir string, env []string, timeout time.Durati
 		killGroup(cmd)
 		<-done
 		return "", false, ctx.Err()
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the command itself exited successfully; only a leftover descendant held the pipes
 	}
 	s := buf.String()
 	if memHit.Load() {
