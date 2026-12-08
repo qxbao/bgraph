@@ -453,6 +453,9 @@ func walkExternalPackage(entryAbs, pkgName string, pc *PackageConfig) string {
 	for len(queue) > 0 {
 		curAbs := queue[0]
 		queue = queue[1:]
+		if pc.BenignExternalFile(curAbs) {
+			continue
+		}
 		src, err := os.ReadFile(curAbs)
 		if err != nil {
 			return "unverified external package " + pkgName + " (cannot read " + filepath.Base(curAbs) + ")"

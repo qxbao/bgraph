@@ -1901,8 +1901,9 @@ recorded `.dart` file in `deps`:
   `DefaultAssetBundle`, `matchesGoldenFile`, `goldenFileComparator`, `LocalFileComparator`);
 - imports an external `package:` URI outside the minimal test-harness allowlist (`package:test/test.dart`, `test/expect.dart`,
   `test/scaffolding.dart`, `flutter_test/flutter_test.dart`, `matcher/matcher.dart`, `checks/checks.dart`) and outside the
-  Flutter SDK's framework packages and the SDK-pinned leak tracker (below) that either cannot be resolved and audited transitively via
-  `.dart_tool/package_config.json` or transitively reaches any of the unobserved constructs above;
+  Flutter SDK's framework packages, the SDK-pinned leak tracker and mockito's platform dummies (below) that either cannot
+  be resolved and audited transitively via `.dart_tool/package_config.json` or transitively reaches any of the unobserved
+  constructs above;
 - produces an uncertain lexical scan.
 
 At selection time, `WalkTainted` also keeps any Dart test unit reached from a changed file through a non-import static edge
@@ -1945,6 +1946,10 @@ narrowed.
   `test/flutter_test_config.dart` imports `leak_tracker_flutter_testing`, so auditing it would mark every record of such a
   repository incomplete; the leak tracker uses `dart:io` for the process RSS and `dart:isolate` for VM-service heap queries
   and reads no repository file. Another version, another host or a path dependency is audited like any package.
+- **mockito's platform dummies**: in a `mockito` resolved to the pub.dev cache, `lib/src/platform_dummies_vm.dart` is not
+  audited. `mockito.dart` reaches it through a conditional import, and it imports `dart:io` and `dart:isolate` only to build
+  default stub results (a `ProcessResult`, an `Isolate` around a fake `SendPort`), so auditing it would mark every test using
+  mockito incomplete. Every other file of the package is audited; a future version moving I/O into that file is the risk.
 - **Line shifts for unexecuted code**: the line-shift rule checks executed lines only (`StackTrace` of code that ran), not
   source positions queried reflectively on uncalled code.
 - **Shared state across tests**: isolated per-file recording does not capture order-dependent state left behind when suites

@@ -204,6 +204,15 @@ func TestRecordOfExternalPackageTransitiveAudit(t *testing.T) {
 	writeExt("hosted/pub.dev/leak_tracker-11.0.2/lib/leak_tracker.dart", "import 'dart:io';\nint rss() => ProcessInfo.currentRss;\n")
 	writeExt("hosted/pub.dev/leak_tracker_testing-3.0.1/lib/leak_tracker_testing.dart",
 		"import 'dart:io';\nint rss() => ProcessInfo.currentRss;\n")
+	// 8. mockito from pub.dev: its platform dummies import dart:io and dart:isolate to build stub values (exempt); any other
+	// file of the package doing so is audited.
+	writeExt("hosted/pub.dev/mockito-5.4.6/lib/mockito.dart", "export 'src/dummies.dart';\n")
+	writeExt("hosted/pub.dev/mockito-5.4.6/lib/src/dummies.dart",
+		"import 'platform_dummies_js.dart'\n    if (dart.library.io) 'platform_dummies_vm.dart';\nObject dummy() => 0;\n")
+	writeExt("hosted/pub.dev/mockito-5.4.6/lib/src/platform_dummies_js.dart", "final platformDummies = {};\n")
+	writeExt("hosted/pub.dev/mockito-5.4.6/lib/src/platform_dummies_vm.dart",
+		"import 'dart:io';\nimport 'dart:isolate';\nfinal platformDummies = {ProcessResult: () => ProcessResult(0, 0, '', '')};\n")
+	writeExt("hosted/pub.dev/mockito-5.4.6/lib/src/io_helper.dart", "import 'dart:io';\nString read(String p) => File(p).readAsStringSync();\n")
 
 	now := time.Unix(1000, 0).UTC()
 	goodReporter := ReporterSummary{
@@ -242,7 +251,8 @@ func TestRecordOfExternalPackageTransitiveAudit(t *testing.T) {
 			`{"name":"flutter_test","rootUri":"` + fileURI(filepath.Join(pubCache, "sdk", "packages", "flutter_test")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
 			`{"name":"leak_tracker","rootUri":"` + fileURI(filepath.Join(pubCache, "hosted", "pub.dev", "leak_tracker-11.0.2")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
 			`{"name":"leak_tracker_flutter_testing","rootUri":"` + fileURI(filepath.Join(pubCache, "hosted", "pub.dev", "leak_tracker_flutter_testing-3.0.10")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
-			`{"name":"leak_tracker_testing","rootUri":"` + fileURI(filepath.Join(pubCache, "hosted", "pub.dev", "leak_tracker_testing-3.0.1")) + `","packageUri":"lib/","languageVersion":"3.4"}` +
+			`{"name":"leak_tracker_testing","rootUri":"` + fileURI(filepath.Join(pubCache, "hosted", "pub.dev", "leak_tracker_testing-3.0.1")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
+			`{"name":"mockito","rootUri":"` + fileURI(filepath.Join(pubCache, "hosted", "pub.dev", "mockito-5.4.6")) + `","packageUri":"lib/","languageVersion":"3.4"}` +
 			`]}`
 		if err := os.WriteFile(filepath.Join(tool, "package_config.json"), []byte(cfg), 0o644); err != nil {
 			t.Fatal(err)
@@ -289,6 +299,17 @@ func TestRecordOfExternalPackageTransitiveAudit(t *testing.T) {
 		complete, inc := runCase(t, "import 'package:leak_tracker_testing/leak_tracker_testing.dart';\nvoid main() {}\n")
 		if complete || !strings.Contains(inc, "dart:io") {
 			t.Fatalf("got Complete=%v Incomplete=%q, want dart:io via package:leak_tracker_testing", complete, inc)
+		}
+	})
+	t.Run("mockito's platform dummies are not audited", func(t *testing.T) {
+		if complete, inc := runCase(t, "import 'package:mockito/mockito.dart';\nvoid main() {}\n"); !complete {
+			t.Fatalf("got Incomplete=%q, want a complete record", inc)
+		}
+	})
+	t.Run("another mockito file using dart:io is audited", func(t *testing.T) {
+		complete, inc := runCase(t, "import 'package:mockito/src/io_helper.dart';\nvoid main() {}\n")
+		if complete || !strings.Contains(inc, "dart:io") {
+			t.Fatalf("got Complete=%v Incomplete=%q, want dart:io via package:mockito", complete, inc)
 		}
 	})
 	t.Run("framework package name outside the SDK layout is audited", func(t *testing.T) {

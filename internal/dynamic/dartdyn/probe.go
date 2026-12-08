@@ -551,6 +551,41 @@ func flutterSDKPins(pc *PackageConfig) map[string]string {
 
 var exactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$`)
 
+// benignExternalFiles are single files of pub.dev packages (package name -> paths under the package root) that import dart:io
+// or dart:isolate only to construct values, never to read a file or run a process. mockito's platform dummies build a
+// ProcessResult and an Isolate as default stub results; mockito.dart reaches the file through a conditional import, so without
+// the exemption every test using mockito is incomplete. The rest of the package is audited as usual.
+var benignExternalFiles = map[string][]string{
+	"mockito": {"lib/src/platform_dummies_vm.dart"},
+}
+
+// BenignExternalFile reports whether abs is one of benignExternalFiles in a package that package_config.json resolves to a
+// pub.dev cache entry (hosted/pub.dev/<name>-<version>).
+func (pc *PackageConfig) BenignExternalFile(abs string) bool {
+	if pc == nil {
+		return false
+	}
+	abs = filepath.Clean(abs)
+	for name, rels := range benignExternalFiles {
+		e := pc.byName[name]
+		if e == nil {
+			continue
+		}
+		parts := strings.Split(strings.Trim(filepath.ToSlash(e.rootDir), "/"), "/")
+		n := len(parts)
+		if n < 3 || parts[n-3] != "hosted" || parts[n-2] != "pub.dev" && parts[n-2] != "pub.dartlang.org" ||
+			!strings.HasPrefix(parts[n-1], name+"-") {
+			continue
+		}
+		for _, rel := range rels {
+			if abs == filepath.Join(e.rootDir, filepath.FromSlash(rel)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // sdkPinnedPackages are pub.dev packages flutter_test itself depends on, exempt from the transitive audit only in the exact
 // version the Flutter SDK resolves (see FrameworkPackage). leak_tracker imports dart:io for the process RSS and dart:isolate
 // for VM-service heap queries; it reads no repository file. Flutter's recommended test/flutter_test_config.dart imports
