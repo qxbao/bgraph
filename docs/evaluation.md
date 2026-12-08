@@ -496,3 +496,46 @@ when none exists ([dynamic layer](dynamic-layer.md)). In the harness: libtest pr
 `name - should panic`, which no filter names; a red target with no named failing function (a crashed test binary) is now
 rerun with the hybrid filter on the mutated tree, and it was red in every case (bytes, semver). Timed-out runners are killed
 with their process group (a Mill launcher's JVMs kept the output pipes open for hours).
+
+#### Node T2 on CI
+
+Run [48031201573](https://github.com/qxbao/bgraph/actions/runs/48031201573) (`-f ecosystems=node`, 4 shards per repository,
+`evalkit/manifest/t2-node.json`):
+
+| Repository | Killed | Violations | Median selection |
+|---|---:|---:|---:|
+| colinhacks/zod | 20 | 0 | 0.300 |
+| honojs/hono | 24 | 0 | 0.056 |
+| iamkun/dayjs | 23 | 0 | 0.032 |
+| toss/es-toolkit | 37 | 0 | 0.142 |
+
+The first CI run found 12 missed mutants, all of one kind: tests that bundle the library through esbuild's API from an entry
+or a `stdin` import computed at run time (zod's `treeshake` and `polyfill-collision` tests, es-toolkit's
+`benchmarks/bundle-size` specs). A file importing a bundler now depends on every file of the repository
+([`dynamic_import`](architecture.md)), except the modules of runner configs; es-toolkit's median rose from 0.015 to 0.142
+because its 104 bundle-size specs are selected on every change.
+
+### Lockfile replay
+
+`bgraph-eval lock` (`evalkit/manifest/t2-lock-<eco>.json`, family `lock-<eco>` of the CI workflow) replays real history: for
+every first-parent commit C that changed a lockfile it selects P→C. A selection holding every unit is safe as is. Otherwise,
+where an oracle exists (Node, Python), the dependencies are installed at P and at C, every package whose installed copy
+differs is poisoned (each of its source files throws on load) and the whole suite runs at C: a test red under the poison
+and green without it loads changed dependency code and must be selected (a second clean run sets flaky files aside).
+Ecosystems without an oracle are replayed statically: the selection, its widenings, and a parse of each changed lockfile
+that also reports packages no project reaches (a change to them alone would select nothing).
+
+| Repository | Lockfile | Commits | Selects all | Oracle run | Static only | Violations |
+|---|---|---:|---:|---:|---:|---:|
+| toss/es-toolkit | yarn.lock (Berry) | 24 | 20 | 4 | 0 | 0 |
+| pallets/flask | uv.lock | 15 | 15 | 0 | 0 | 0 |
+| python-poetry/poetry | poetry.lock | 24 | 24 | 0 | 0 | 0 |
+| rails/rails | Gemfile.lock | 60 | 0 | 0 | 60 | 0 graph problems |
+| mastodon/mastodon | Gemfile.lock | 60 | 60 | 0 | 0 | 0 graph problems |
+| bitwarden/server | packages.lock.json | 60 | 4 | 0 | 56 | 0 graph problems |
+| elixir-lsp/elixir-ls | mix.lock | 60 | 60 | 0 | 0 | 0 graph problems |
+| firezone/firezone | mix.lock | 60 | 0 | 0 | 60 | 0 graph problems |
+
+bitwarden/server narrows most (one NuGet lockfile per project: a dependency bump selects that project's tests, 1 to 3 of
+91 units); its only empty selection deletes a test project. The static rows check the parsers, not what the tests load:
+a test loading a package outside its project's closure is not caught without an oracle.
