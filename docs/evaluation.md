@@ -111,8 +111,9 @@ stable; Flutter stable). The repositories are in `evalkit/manifest/t2-rust-dyn.j
   unit: a violation is a red file the static selection runs and the hybrid selection drops. Rust's layer filters test
   functions inside a Cargo target, so each red lib, bin or integration-test target is rerun alone on the mutated tree
   (and once at R, whose failures are excluded): a violation is a red target dropped by the hybrid selection, or a failing
-  function of a filtered target that it does not keep. A red target without a failing function (a crash, a compile error)
-  that the layer filtered is reported as unattributed and checked by hand. The report also counts the removed test
+  function of a filtered target that it does not keep. A red target without a failing function (a crashed test binary)
+  that the layer filtered is rerun on the mutated tree with the hybrid filter: still red means the selection catches the
+  mutant; a passing or compile-only filtered run is a violation. The report also counts the removed test
   functions or files, the filtered and compile-only targets, and why the layer was skipped. `--shard K/N` splits the
   killed mutants (each shard records on its own); `--render --from` merges the shards' `t2.json`. The command exits 3 on a
   violation.
@@ -235,6 +236,9 @@ in a nested package. Flutter 3.44.0 command setup and device routing were checke
 | Swift | swift-argument-parser, swift-collections, swift-numerics | 14 | 0 | 1.000 / 1.000 / 1.000 |
 | C and C++ | fmt, Catch2 (CTest), FriBidi (Meson) | 11 | 0 | 0.750 / 1.000 / 1.000 |
 | Dart | petitparser, dart-lang/core (characters, fixnum, os_detect, platform), melos (pub workspace) | 74 | 0 | 1.000 / 0.028 / 0.871 |
+| Elixir (CI) | decimal, jason, nimble_parsec, plug, credo | 83 | 0 | 1.000 on all five |
+| Zig (CI) | mecha, zig-clap, zig-yaml | 60 | 0 | 1.000 / 1.000 / 1.000 |
+| Scala (CI) | scalachess (sbt 2), twitter/util (sbt 1), os-lib (Mill) | 50 | 0 | 1.000 / 0.818 / full build |
 
 On Node, Vitest's and Jest's own `--changed` selection was a subset of bgraph's on every non-full mutant. The Go set
 found one real miss during development (a test that builds and runs a command of the same module); test literals naming
@@ -445,4 +449,50 @@ reaches, so a bug in unreferenced code survives. Steps aggregate (`test` usually
 is missed only when none of its red steps is run by the selection: a selected zig-build unit listing the step, or a
 whole-project unit (`zig build test`) when `test` is red.
 
-Results: to be filled from the first `verify-eval` runs.
+### CI results
+
+Run [47891260988](https://github.com/qxbao/bgraph/actions/runs/47891260988) (48 shards, the longest 2 h), with the Rust
+dynamic-layer jobs rerun in [47966658019](https://github.com/qxbao/bgraph/actions/runs/47966658019) after the harness fixes
+below. Static T2:
+
+| Repository | Ecosystem | Killed | Violations | Median selection |
+|---|---|---:|---:|---:|
+| ericmj/decimal | Elixir | 20 | 0 | 1.000 |
+| michalmuskala/jason | Elixir | 20 | 0 | 1.000 |
+| dashbitco/nimble_parsec | Elixir | 16 | 0 | 1.000 |
+| elixir-plug/plug | Elixir | 19 | 0 | 1.000 |
+| rrrene/credo | Elixir | 8 | 0 | 1.000 |
+| Hejsil/mecha | Zig | 20 | 0 | 1.000 |
+| Hejsil/zig-clap | Zig | 20 | 0 | 1.000 |
+| kubkon/zig-yaml | Zig | 20 | 0 | 1.000 |
+| lichess-org/scalachess | Scala (sbt 2) | 17 | 0 | 1.000 |
+| twitter/util | Scala (sbt 1) | 20 | 0 | 0.818 |
+| com-lihaoyi/os-lib | Scala (Mill) | 13 | 0 | full build on every mutant |
+| tokio-rs/bytes | Rust | 15 | 0 | 1.000 |
+| dtolnay/semver | Rust | 15 | 0 | 1.000 |
+| petitparser/dart-petitparser | Dart | 30 | 0 | 1.000 |
+| rrousselGit/provider | Flutter | 24 | 0 | 0.950 |
+
+The Elixir and Zig repositories are single Mix projects or single `build.zig` builds whose test files reach most of the
+library, so the static selection is the whole suite; in plug that is also because `Plug.Builder` calls plugs through dynamic
+dispatch (`mod.call(conn, opts)`), which widens to the project.
+
+Dynamic layers (hybrid T2 and guard rate; the layer is off by default):
+
+| Repository | Records usable | Mutants narrowed | Removed | Layer skipped | Violations | Guard accepts |
+|---|---|---:|---:|---:|---:|---:|
+| tokio-rs/bytes | 1,093 of 1,094 | 5 of 15 | 5,335 test functions | 10 | **0** | 15 % |
+| dtolnay/semver | 38 of 39 | 12 of 15 | 241 test functions | 3 | **0** | 10 % |
+| petitparser/dart-petitparser | 17 of 18 | 15 of 30 | 185 test files | 14 | **0** | 28 % |
+| rrousselGit/provider | 17 of 18 | 5 of 24 | 80 test files | 19 | **0** | 22 % |
+
+Where the layer runs it removes nearly everything (a bytes mutant keeps 4 of 1,080 test functions). It is skipped on a change
+outside an eligible concrete function body: Rust generics, signatures, `const fn` and macros; Dart declarations, constants and
+fields, and in provider every library file that uses `part`/`part of`.
+
+Fixed along the way: both Rust repositories leave `Cargo.lock` untracked, which made every record unusable; an untracked
+lockfile's digest is now part of the environment fingerprint and `bgraph record` creates one with `cargo generate-lockfile`
+when none exists ([dynamic layer](dynamic-layer.md)). In the harness: libtest prints a `#[should_panic]` test as
+`name - should panic`, which no filter names; a red target with no named failing function (a crashed test binary) is now
+rerun with the hybrid filter on the mutated tree, and it was red in every case (bytes, semver). Timed-out runners are killed
+with their process group (a Mill launcher's JVMs kept the output pipes open for hours).
