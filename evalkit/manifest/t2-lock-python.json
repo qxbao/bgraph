@@ -1,0 +1,34 @@
+{
+ "version": 1,
+ "notes": "Lockfile replay (docs/evaluation.md, \"Lockfile replay\"): `bgraph-eval lock`, CI ecosystem lock-python. The install command runs in the checkout at P and at C with VIRTUAL_ENV and UV_PROJECT_ENVIRONMENT set to <dir>/<venv>; pytest runs from that environment.",
+ "repos": [
+  {
+   "name": "pallets/flask",
+   "dir": "flask",
+   "eco": "python",
+   "runner": "pytest",
+   "venv": "venv-flask",
+   "remote": "https://github.com/pallets/flask.git",
+   "r": "49943b5a94413a530761350f04e896f76e8d620e",
+   "args": ["-p", "no:cacheprovider", "-q", "--continue-on-collection-errors", "-o", "junit_family=xunit1"],
+   "covers": "uv.lock, one project (flask) with dependency groups; every group is installed.",
+   "lockfiles": ["uv.lock"],
+   "commits": 24,
+   "toolchain": {"python": "3.13", "install": "uv sync --frozen --all-groups --all-extras"}
+  },
+  {
+   "name": "python-poetry/poetry",
+   "dir": "poetry",
+   "eco": "python",
+   "runner": "pytest",
+   "venv": "venv-poetry",
+   "remote": "https://github.com/python-poetry/poetry.git",
+   "r": "79a959f191c244d8679274292e41a1d2b8a0bca7",
+   "args": ["-p", "no:cacheprovider", "-q", "--continue-on-collection-errors", "-o", "junit_family=xunit1", "-n", "4"],
+   "covers": "poetry.lock (lock-version 2.x), one project; installed by the latest Poetry 2 into the replay's virtual environment (the root project editable, so it is not a dependency).",
+   "lockfiles": ["poetry.lock"],
+   "commits": 24,
+   "toolchain": {"python": "3.13", "poetry": "2.*", "install": "[ -d \"$VIRTUAL_ENV\" ] || python -m venv \"$VIRTUAL_ENV\"; poetry sync --no-interaction"}
+  }
+ ]
+}

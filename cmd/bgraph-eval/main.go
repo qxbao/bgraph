@@ -15,6 +15,8 @@
 //	bgraph-eval cargometa --tasks tasks-rust.jsonl --work DIR [--out DIR] [--per-repo 5] [--repos a/b,c/d]   (bgraph Rust analysis vs cargo metadata)
 //	bgraph-eval lockdiff --format pnpm|npm|cargo|uv|poetry|yarn|bun --repos a__b[:lockfile],... [--commits 25] [--out DIR] [--jobs 1] [--pnpm CMD]   (lockfile closures vs the package manager; gate L1)
 //	bgraph-eval t2-merge --out DIR DIR|t2.json...   (merge the t2.json of sharded CI runs; exit 1 on a violation, 3 when evidence is missing)
+//	bgraph-eval lock     --manifest evalkit/manifest/t2-lock-<eco>.json [--run-tests] [--shard K/N] [--dir DIR] [--repos a,b] [--out DIR]   (lockfile replay; exit 1 on a violation, 3 when evidence is missing)
+//	bgraph-eval lock-merge --out DIR DIR|lock.json...
 //	bgraph-eval replay   --repo URL [--repo URL...] --commits 100 --manifest ... --work DIR --out DIR
 //	bgraph-eval rustdyn|dartdyn t2|guard [--repos a,b] [--shard K/N] [--commits 300] [--out DIR]   (Rust and Dart dynamic layers; layerdyn.go)
 package main
@@ -69,6 +71,17 @@ func main() {
 	case "t2-merge":
 		var code int
 		code, err = cmdT2Merge(os.Args[2:])
+		if err == nil && code != 0 {
+			stop()
+			os.Exit(code)
+		}
+	case "lock", "lock-merge":
+		var code int
+		if os.Args[1] == "lock" {
+			code, err = cmdLock(ctx, os.Args[2:])
+		} else {
+			code, err = cmdLockMerge(os.Args[2:])
+		}
 		if err == nil && code != 0 {
 			stop()
 			os.Exit(code)
