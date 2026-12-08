@@ -402,6 +402,14 @@ func (e *Eco) addImport(a *eco.Analysis, r *resolve.Resolver, t tree.Tree, from,
 		a.Unresolved = append(a.Unresolved, model.Unresolved{File: from, Spec: imp.Spec, Class: class, Line: imp.Line,
 			ScopeTier: model.TierModule, ScopeDir: scope, Detail: detail})
 	}
+	if imp.Kind != model.ImportGlob && imp.Kind != model.ImportURL && imp.Kind != model.ImportTypeOnly && configKind(from) == "" {
+		if pkg := bundlerPackage(imp.Spec); pkg != "" {
+			// A bundler's API loads the code it is given: an entry or a stdin import computed at run time (a bundle-size or
+			// tree-shaking test), which no import edge shows. The file then depends on every file of the repository; a file no test
+			// reaches (a build script) selects nothing. Runner configs import the bundler to configure it, not to load code.
+			unres(model.UnresolvedDynamic, "", pkg+" bundles code chosen at run time")
+		}
+	}
 	switch {
 	case imp.Kind == model.ImportGlob:
 		spec := imp.Spec
@@ -594,6 +602,28 @@ func detectRunner(pkgs map[string]*pkgInfo, dir string) string {
 }
 
 // isBareSpec: a package name (may carry a subpath), not relative/absolute/#/URL.
+// bundlers are the packages whose API resolves and loads code from paths or sources computed at run time.
+var bundlers = map[string]bool{
+	"esbuild": true, "esbuild-wasm": true, "rollup": true, "@rollup/wasm-node": true, "rolldown": true, "vite": true,
+	"webpack": true, "@rspack/core": true, "tsup": true, "tsdown": true, "@parcel/core": true, "@vercel/ncc": true,
+}
+
+// bundlerPackage returns the bundler package a bare specifier imports (subpaths included), or "".
+func bundlerPackage(spec string) string {
+	if !isBareSpec(spec) {
+		return ""
+	}
+	parts := strings.SplitN(spec, "/", 3)
+	name := parts[0]
+	if strings.HasPrefix(name, "@") && len(parts) > 1 {
+		name += "/" + parts[1]
+	}
+	if bundlers[name] {
+		return name
+	}
+	return ""
+}
+
 func isBareSpec(s string) bool {
 	if s == "" || strings.HasPrefix(s, ".") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "#") || strings.Contains(s, ":") {
 		return false

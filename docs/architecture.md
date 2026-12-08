@@ -100,7 +100,7 @@ These codes are stable and appear in the `reason` field of `widening` and `warni
 | Reason | Typical tier | Meaning |
 |---|---|---|
 | `unknown_import` | module (scope stays `graph`) | An import that resolves to nothing; its importer is treated as changed when a file in its scope changes. |
-| `dynamic_import` | module (scope stays `graph`) | An import whose target is computed at run time (`import(x)`, `importlib.import_module(name)`, a non-literal `sys.path` edit...). |
+| `dynamic_import` | module (scope stays `graph`) | An import whose target is computed at run time (`import(x)`, `importlib.import_module(name)`, a non-literal `sys.path` edit...). For Node, also a file that imports a bundler (`esbuild`, `rollup`, `rolldown`, `vite`, `webpack`, `@rspack/core`, `tsup`, `tsdown`, `@parcel/core`, `@vercel/ncc`; runner configs excepted): its API loads entries and sources computed at run time, such as a bundle-size or tree-shaking test, so every change in the repository seeds that file. |
 | `ambiguous_import` | module (scope stays `graph`) | An import that could resolve to several targets in ways bgraph cannot decide. |
 | `uncertain_scan` | module (scope stays `graph`) | The scanner could not trust its own reading of the file (unsupported syntax, an unclosed block...). |
 | `config_is_code` | module | Configuration computed by code requires a whole-project unit. For Node, this can be the detail of an `unknown_import` for each test, and [`[[config]]`](configuration.md#config) can describe the computed key. SwiftPM also reports this reason when an opaque manifest changes. |
