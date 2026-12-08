@@ -227,12 +227,15 @@ type DynMutant struct {
 	// NotReproduced (Rust): oracle-red targets that passed when rerun alone on the mutated tree (kept as target-level red).
 	NotReproduced []string `json:"not_reproduced,omitempty"`
 	// Unattributed (Rust): red targets without a failing test function (a crash, a compile error of the target) that the hybrid
-	// selection filtered: not a violation by definition, listed for a manual check.
+	// selection filtered and the filtered rerun did not settle: listed for a manual check.
 	Unattributed []string `json:"unattributed,omitempty"`
-	Static       LayerSel `json:"static"`
-	Hybrid       LayerSel `json:"hybrid"`
-	Violations   []string `json:"violations,omitempty"` // dynIntroduced(Static, Hybrid)
-	Error        string   `json:"error,omitempty"`
+	// FilteredRed (Rust): unattributed targets that are red when run with the hybrid selection's filter on the mutated tree
+	// (the selection catches the mutant); a filtered run that passes is a violation.
+	FilteredRed []string `json:"filtered_red,omitempty"`
+	Static      LayerSel `json:"static"`
+	Hybrid      LayerSel `json:"hybrid"`
+	Violations  []string `json:"violations,omitempty"` // dynIntroduced(Static, Hybrid)
+	Error       string   `json:"error,omitempty"`
 }
 
 // DynT2Result is the hybrid pass over one repo (or one shard of it).

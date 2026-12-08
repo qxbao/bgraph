@@ -3,6 +3,7 @@ package evalkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,11 +59,14 @@ func (c DynEvalConfig) rustFnCachePath() string {
 	return filepath.Join(c.Work, "fnoracle-rust-"+c.Repo.Dir+".json")
 }
 
-// rustRunUnit runs one target alone in the clone's working tree.
-func (c DynEvalConfig) rustRunUnit(ctx context.Context, rm *rustMap, unit string) (rustUnitRun, error) {
+// rustRunUnit runs one target alone in the clone's working tree; with fns, only those test functions (--exact).
+func (c DynEvalConfig) rustRunUnit(ctx context.Context, rm *rustMap, unit string, fns ...string) (rustUnitRun, error) {
 	sel, ok := rm.rustSelector(unit)
 	if !ok {
 		return rustUnitRun{}, fmt.Errorf("no cargo selector for %s", unit)
+	}
+	if len(fns) > 0 {
+		sel = append(append(slices.Clone(sel), "--", "--exact"), fns...)
 	}
 	run, _, to, err := c.Repo.rustSuite(ctx, &T2Config{Dir: c.Work}, rm, 20*time.Minute, sel)
 	switch {
@@ -196,6 +200,12 @@ func RunRustDynT2(ctx context.Context, cfg DynEvalConfig, only map[string]bool) 
 			m.Hybrid = dynSummarize(hy, rustdyn.Eco, RustDynNarrowable, rustDynRemoved, o.Red, m.RedFns)
 			m.Violations = dynIntroduced(m.Static, m.Hybrid)
 			m.Unattributed = rustUnattributed(o.Red, m.RedFns, m.NotReproduced, m.Hybrid)
+			if len(m.Unattributed) > 0 {
+				err = cfg.rustCheckFiltered(ctx, rm, idx, o.Mutant, &m)
+				if err != nil {
+					m.Error = "filtered rerun: " + err.Error()
+				}
+			}
 		}
 		cfg.logf("%s %s:%d %s: red %v fns %v; static %d targets, hybrid %d filtered (%d compile-only), %d functions removed%s%s",
 			m.ID, m.File, m.Line, m.Op, m.Red, m.RedFns, m.Static.Units, len(m.Hybrid.Filtered), m.Hybrid.CompileOnly, len(m.Hybrid.Removed),
@@ -245,6 +255,44 @@ func rustUnattributed(red []string, fns map[string][]string, notRepro []string, 
 		}
 	}
 	return out
+}
+
+// rustCheckFiltered settles the unattributed targets of m (red without a failing function libtest named: a crashed test
+// binary) by running what the hybrid selection runs: each target with its filter, on the mutated working tree. A run that is
+// still red caught the mutant (FilteredRed); one that passes, or a target the selection only compiles, is a violation.
+func (c DynEvalConfig) rustCheckFiltered(ctx context.Context, rm *rustMap, idx string, mu T2Mutant, m *DynMutant) error {
+	restore, err := c.applyMutant(ctx, idx, mu)
+	if err != nil {
+		return err
+	}
+	// On an error the unsettled targets stay in Unattributed (and the mutant counts as an error).
+	for len(m.Unattributed) > 0 {
+		u := m.Unattributed[0]
+		fns := m.Hybrid.Filtered[u]
+		st := "compile only"
+		if len(fns) > 0 {
+			run, err := c.rustRunUnit(ctx, rm, u, fns...)
+			if err != nil {
+				if why := restore(); why != "" {
+					return fmt.Errorf("%w; %s", err, why)
+				}
+				return err
+			}
+			st = run.Status
+		}
+		switch st {
+		case "failed", "timeout":
+			m.FilteredRed = append(m.FilteredRed, u)
+		default:
+			m.Violations = append(m.Violations, fmt.Sprintf("%s (the filtered run: %s)", u, st))
+		}
+		m.Unattributed = m.Unattributed[1:]
+	}
+	m.Unattributed = nil
+	if why := restore(); why != "" {
+		return errors.New(why)
+	}
+	return nil
 }
 
 // rustFnVerdict applies the mutant to the clone's working tree (at R), reruns each narrowable red target alone and restores
