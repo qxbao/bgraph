@@ -1,0 +1,31 @@
+Opting into [precision] semantic_noop = true skips same-line comment-only edits in Go source files.
+-- base/bgraph.toml --
+[precision]
+semantic_noop = true
+-- base/go.mod --
+module example.com/m
+
+go 1.22
+-- base/pkg/a.go --
+package pkg
+
+// old comment
+func Value() int { return 1 }
+-- base/pkg/a_test.go --
+package pkg
+
+import "testing"
+
+func TestValue(t *testing.T) {
+	if Value() != 1 {
+		t.Fatal("bad")
+	}
+}
+-- head/pkg/a.go --
+package pkg
+
+// revised comment
+func Value() int { return 1 }
+-- want --
+noselect go:pkg
+scope none

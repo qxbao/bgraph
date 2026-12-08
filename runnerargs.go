@@ -3,12 +3,14 @@ package bgraph
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/qxbao/bgraph/internal/dynamic"
 	"github.com/qxbao/bgraph/internal/model"
 	"github.com/qxbao/bgraph/internal/rules"
+	"github.com/qxbao/bgraph/internal/tree"
 )
 
 // Runner arguments and environment (docs/configuration.md "runner_args"): what a caller adds to the test runner's command line or
@@ -132,10 +134,13 @@ var neutralFlags = map[string][]string{
 		"--testTimeout=", "--reporters=", "--coverage=false"},
 	"vitest": {"--silent", "--reporter=", "--bail=", "--maxWorkers=", "--minWorkers=", "--no-color", "--color", "--testTimeout=",
 		"--run", "--no-file-parallelism"},
-	"mocha":     {"--reporter=", "-R=", "--bail", "-b", "--timeout=", "-t=", "--color", "--no-color", "--parallel", "-p", "--jobs=", "-j="},
-	"node-test": {"--test-reporter=", "--test-reporter-destination=", "--test-concurrency=", "--test-timeout="},
-	"rspec":     {"--format=", "-f=", "--color", "--no-color", "--force-color", "--fail-fast", "--profile=", "-p=", "--backtrace", "-b"},
-	"minitest":  {"-v", "--verbose", "-p", "--pride"},
+	"mocha":      {"--reporter=", "-R=", "--bail", "-b", "--timeout=", "-t=", "--color", "--no-color", "--parallel", "-p", "--jobs=", "-j="},
+	"node-test":  {"--test-reporter=", "--test-reporter-destination=", "--test-concurrency=", "--test-timeout="},
+	"bun":        {"--timeout=", "--bail", "--bail=", "--rerun-each=", "--concurrent", "--max-concurrency=", "--dots"},
+	"playwright": {"--reporter=", "--workers=", "-j=", "--quiet", "--max-failures=", "-x", "--retries=", "--timeout="},
+	"unittest":   {"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer"},
+	"rspec":      {"--format=", "-f=", "--color", "--no-color", "--force-color", "--fail-fast", "--profile=", "-p=", "--backtrace", "-b"},
+	"minitest":   {"-v", "--verbose", "-p", "--pride"},
 	"phpunit": {"--colors=", "--testdox", "--stop-on-failure", "--stop-on-error", "--no-coverage", "--no-progress", "--no-output",
 		"--teamcity", "--debug"},
 	"pest": {"--colors=", "--stop-on-failure", "--no-coverage", "--parallel", "--processes="},
@@ -149,6 +154,8 @@ var neutralFlags = map[string][]string{
 		"--chain-stack-traces", "--no-chain-stack-traces", "--fail-fast", "--timeout="},
 	"flutter": {"-r=", "--reporter=", "--file-reporter=", "-j=", "--concurrency=", "--color", "--no-color",
 		"--suppress-analytics", "--no-pub"},
+	"mix": {"--trace", "--color", "--no-color", "--slowest=", "--max-failures=", "--max-cases=",
+		"--seed=", "--formatter=", "--warnings-as-errors"},
 }
 
 // neutral reports whether argument a of runner run is a neutral flag, and whether it takes the next argument as its value.
@@ -322,15 +329,86 @@ func (ix *Index) analysisKeys(an *analyzed, eco string) map[string]string {
 	return out
 }
 
-// attachRunnerSetup populates RunnerArgs and RunnerEnv on each selected test unit from Options and bgraph.toml.
-func (ix *Index) attachRunnerSetup(rf *rules.File, sel *model.Selection) {
+// attachRunnerSetup populates RunnerArgs, RunnerEnv, and Launcher on each selected test unit from Options and bgraph.toml.
+func (ix *Index) attachRunnerSetup(rf *rules.File, headTree tree.Tree, sel *model.Selection) {
 	for i := range sel.Tests {
-		s := ix.runnerSetupOf(rf, sel.Tests[i].Runner, sel.Tests[i].Project)
+		run, proj := sel.Tests[i].Runner, sel.Tests[i].Project
+		s := ix.runnerSetupOf(rf, run, proj)
 		if len(s.args) > 0 {
 			sel.Tests[i].RunnerArgs = slices.Clone(s.args)
 		}
 		if len(s.env) > 0 {
 			sel.Tests[i].RunnerEnv = slices.Clone(s.env)
 		}
+		if l := ix.runnerLauncherOf(rf, headTree, run, proj); l != "" {
+			sel.Tests[i].Launcher = l
+		}
 	}
+}
+
+func (ix *Index) runnerLauncherOf(rf *rules.File, headTree tree.Tree, run, proj string) string {
+	switch run {
+	case "cargo":
+		switch rf.RustRunner() {
+		case rules.RustRunnerNextest:
+			return rules.RustRunnerNextest
+		case rules.RustRunnerCargo:
+			return rules.RustRunnerCargo
+		case rules.RustRunnerAuto:
+			if hasNextestInTree(headTree, proj) {
+				return rules.RustRunnerNextest
+			}
+		}
+	case "pytest", "django", "unittest":
+		return pythonLauncherOf(rf, run, proj)
+	}
+	return ""
+}
+
+func hasNextestInTree(t tree.Tree, proj string) bool {
+	if t == nil {
+		return false
+	}
+	d := rules.NormRunnerProject(proj)
+	if d == "" {
+		d = "."
+	}
+	for {
+		cfg := ".config/nextest.toml"
+		if d != "." {
+			cfg = d + "/.config/nextest.toml"
+		}
+		if t.Has(cfg) {
+			return true
+		}
+		if d == "." || d == "/" || d == "" {
+			return false
+		}
+		d = path.Dir(d)
+	}
+}
+
+func pythonLauncherOf(rf *rules.File, run, proj string) string {
+	if rf == nil {
+		return ""
+	}
+	tbl := rf.RunnerLauncherTable()
+	if len(tbl) > 0 {
+		p := rules.NormRunnerProject(proj)
+		if p != "" {
+			if v, ok := tbl[run+"@"+p]; ok {
+				return v
+			}
+			if v, ok := tbl["python@"+p]; ok {
+				return v
+			}
+		}
+		if v, ok := tbl[run]; ok {
+			return v
+		}
+		if v, ok := tbl["python"]; ok {
+			return v
+		}
+	}
+	return rf.PythonLauncher()
 }

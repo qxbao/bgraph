@@ -18,19 +18,20 @@ ecosystem's tests.
 
 | Lockfile | Ecosystem | Highest level | Notes |
 |---|---|---|---|
-| `pnpm-lock.yaml`, lockfile 6.x and 9.0 | Node | L2 (6.x) / L1 (9.0) | 9.0 does not record install scripts, so L2 always falls back to L1 |
+| `pnpm-lock.yaml`, lockfile 6.x and 9.0 | Node | L2 (6.x; 9.0 with pnpm v10 build allowlist) / L1 (9.0 without allowlist) | 9.0 unlocks L2 when `onlyBuiltDependencies`, `ignoredBuiltDependencies`, or `allowBuilds` governs build scripts; packages in the allowlist and repos without a v10 allowlist fall back to L1 |
 | `package-lock.json`, `lockfileVersion` 2 and 3 | Node | L2 | the `packages` section is read; version 1 stays at L0 |
 | `Cargo.lock`, version 3 and 4 | Rust | L1 | no L2: units are whole Cargo targets |
-| `uv.lock`, version 1 (revisions up to 5) | Python | L1 | no L2 |
+| `uv.lock`, version 1 (revisions up to 5) | Python | L2 (pure `-none-any.whl` registry bumps) / L1 | L2 narrows pure-wheel registry bumps via `<pyext:top>` edges; editable/path/git/sdist/native wheels, plugins/toolchains, dynamic imports, and unknown dist-to-import mappings fall back to L1 |
 | `poetry.lock`, lock-version 1.0, 1.1, 2.0, 2.1 | Python | L1 | no L2; one project per lockfile |
 | `yarn.lock`, yarn classic (v1) | Node | L1 | the workspaces and their direct dependencies are read from the `package.json` files |
 | `yarn.lock`, yarn 2 and later (`__metadata` version 4 to 6 and 8 to 10) | Node | L1 | other `__metadata` versions stay at L0 |
-| `bun.lock` (text lockfile, bun 1.2 and later; `lockfileVersion` 1) | Node | L1 | other versions stay at L0 |
+| `bun.lock` (text lockfile, bun 1.2 and later; `lockfileVersion` 1) | Node | L2 | inspects `trustedDependencies` and Bun's default-trusted set; trusted/native/local packages fall back to L1; other lockfile versions stay at L0 |
 | `npm-shrinkwrap.json`, `bun.lockb` (binary) | Node | L0 | |
 | `pdm.lock`, `Pipfile.lock`, `pylock.toml` / `pylock.*.toml`, requirements and constraints files (`requirements*.txt` / `.in`, `constraints*.txt` / `.in`, `*-requirements.txt`, `*_requirements.txt`, any `.txt` / `.in` in a `requirements/` or `reqs/` directory) | Python | L0 | scope: the file's Python project |
-| `Gemfile.lock`, `gems.locked` | Ruby | L0 | scope: the lockfile's directory (every Ruby project below it) |
+| `Gemfile.lock`, `gems.locked` | Ruby | L1 | `PATH` subprojects narrow independently; `PLATFORMS`, `RUBY VERSION`, `BUNDLED WITH`, and parse errors fall back to L0 |
 | `go.sum` | Go | L1 (lines only added) / L0 | lines only added change no build: nothing widens; a removed or changed line widens the module (and the other members of its `go.work`); `vendor/` changes widen their module too |
-| `packages.lock.json` | .NET | L0 | scope: the lockfile's directory |
+| `packages.lock.json`, `<Project>.packages.lock.json` | .NET | L1 | per-TFM NuGet DAG (v1/v2); unchanged resolved closures select nothing; `<ProjectReference>` dependents follow via seeds |
+| `mix.lock` | Elixir | L1 | Hex/Git lockfile joined with `mix.exs` projects (`in_umbrella`/`path` deps); narrows umbrella apps independently; opaque manifests and parse errors fall back to L0 |
 | `composer.lock` | PHP | L0 | exact Composer project and its in-repo dependents |
 | `Package.resolved` | Swift | L0 | exact SwiftPM package and its in-repository consumers |
 | `conan.lock` | C and C++ | L0 | enclosing native build projects and native projects below the lockfile's directory |
@@ -81,6 +82,17 @@ Effect of a changed closure:
   that may be a pytest plugin (or that such a package depends on) selects every project, and a project with an import
   that no package of its closure (or of the root's) provides by name is selected. See
   [Python](ecosystems/python.md#lockfiles-at-level-l1).
+- **Ruby (`Gemfile.lock`, `gems.locked`).** Each project (`PATH` subproject / gemspec directory and the root `Gemfile`
+  directory) has its resolved `GEM`, `GIT`, and `PATH` dependency closure compared across base and head. Unchanged
+  `PATH` subprojects select nothing; changes to `PLATFORMS`, `RUBY VERSION`, `BUNDLED WITH`, or unparseable lockfiles
+  fall back to L0.
+- **.NET (`packages.lock.json`, `<Project>.packages.lock.json`).** Both NuGet lockfile v1 and v2 are parsed into
+  per-target-framework (`TFM`) dependency DAGs; a project is widened (`module`, `lock_changed`) only when its resolved
+  package closure changed on at least one TFM, and downstream `<ProjectReference>` dependents follow through its seeded
+  project node.
+- **Elixir (`mix.lock`).** Hex and Git entries in `mix.lock` are joined with the dependency graph of the Mix project (or
+  umbrella children via `in_umbrella: true` and `path:` dependencies) so unaffected sibling umbrella apps select
+  nothing; opaque `mix.exs` manifests or parse errors fall back to L0.
 
 An unchanged closure selects nothing: a lockfile edit that only touches other projects costs nothing.
 
@@ -112,8 +124,10 @@ dependency does not resolve to exactly one entry.
   through the install path. Overrides and catalogs only steer
   resolution, so they are compared through the closures; patches (`patchedDependencies`) are compared like pnpm's.
 
-yarn and bun lockfiles do not record which packages run install scripts, so L2 always falls back to L1 for these
-formats.
+yarn lockfiles do not record which packages run install scripts, so L2 always falls back to L1 for yarn.
+`bun.lock` unlocks L2 using `trustedDependencies` (in `bun.lock` and workspace `package.json` files) plus Bun's built-in default-trusted package list; any changed trusted, native, or local package falls back to L1.
+Similarly, `pnpm-lock.yaml` 9.0 unlocks L2 when pnpm v10's build-script allowlist (`onlyBuiltDependencies`, `ignoredBuiltDependencies`, or `allowBuilds` in `pnpm-workspace.yaml` or `package.json`'s `"pnpm"` section) is configured and neither `.pnpmfile.cjs`, `onlyBuiltDependenciesFile`, nor `dangerouslyAllowAllBuilds` disables it.
+Edits to `pnpm-workspace.yaml` that touch only `catalog` / `catalogs` (with `packages` and all non-catalog settings unchanged and a sibling `pnpm-lock.yaml` present) delegate narrowing to `pnpm-lock.yaml` (or to workspace `package.json` `catalog:` consumers when `pnpm-lock.yaml` did not change) instead of widening to `full`.
 
 ### Fallbacks to L0
 
@@ -162,7 +176,7 @@ L2 falls back to L1 for the project when any of these holds:
 - the project was added to or removed from the lockfile, or no direct dependency carries the change;
 - a changed direct dependency is a local or workspace package, or a direct dependency was added or removed;
 - a package that changed anywhere in the project's closure runs install scripts, or the format does not record install
-  scripts (pnpm 9.0, yarn, bun);
+  scripts (yarn, and pnpm 9.0 without a pnpm v10 build-script allowlist);
 - a package that changed anywhere in the project's closure has peer dependencies;
 - a changed package installs executables named in a `package.json` script or a runner config, or whose names the
   lockfile does not record;
@@ -174,6 +188,11 @@ L2 falls back to L1 for the project when any of these holds:
 - the project has an undeclared import of a changed package.
 
 The widening detail says `L2 not applicable: <why>` when it falls back.
+
+**Python (`uv.lock`).** At L2, pure-Python registry wheel bumps (`*-none-any.whl`) are narrowed to the tests that
+transitively import the changed distribution's top-level module via `<pyext:top>` virtual nodes. Any editable, `path`,
+`git`, `sdist`, or native/platform wheel change, any changed pytest plugin or toolchain package, any project with a
+dynamic import site, or any package whose distribution-to-import mapping is unknown falls back to L1 for that project.
 
 ## How the levels were validated
 

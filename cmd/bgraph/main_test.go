@@ -441,3 +441,50 @@ pytest = ["-q"]
 		t.Fatalf("--no-runner-args did not omit runner setup:\n%s", raw)
 	}
 }
+
+func TestCLISkipNoop(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	gitEnvFor(t)
+	root := t.TempDir()
+	isolateUserCache(t)
+	git(t, root, "init", "-q", "-b", "main")
+	git(t, root, "config", "core.autocrlf", "false")
+	write(t, root, "go.mod", "module example.com/demo\n\ngo 1.22\n")
+	write(t, root, "pkg/a.go", "package pkg\n\n// comment v1\nfunc V() int { return 1 }\n")
+	write(t, root, "pkg/a_test.go", "package pkg\n\nimport \"testing\"\n\nfunc TestV(t *testing.T) { _ = V() }\n")
+	git(t, root, "add", "-A")
+	git(t, root, "commit", "-q", "-m", "init")
+
+	write(t, root, "pkg/a.go", "package pkg\n\n// comment v2\nfunc V() int { return 1 }\n")
+
+	// Default: selects go:pkg.
+	var out, errb bytes.Buffer
+	if code := run([]string{"affected", "--root", root, "--base", "HEAD"}, &out, &errb); code != 0 {
+		t.Fatalf("affected default: exit %d stderr=%s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "go:pkg") {
+		t.Fatalf("default affected should select go:pkg, got:\n%s", out.String())
+	}
+
+	// --skip-noop: skips go:pkg and surfaces noop_files in JSON + text.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"affected", "--root", root, "--base", "HEAD", "--skip-noop", "--json"}, &out, &errb); code != 0 {
+		t.Fatalf("affected --skip-noop --json: exit %d stderr=%s", code, errb.String())
+	}
+	if strings.Contains(out.String(), "go:pkg") || !strings.Contains(out.String(), `"noop_files"`) || !strings.Contains(out.String(), `"pkg/a.go"`) {
+		t.Fatalf("unexpected affected --skip-noop JSON:\n%s", out.String())
+	}
+
+	// explain --skip-noop: explains why pkg/a.go was skipped.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"explain", "--root", root, "--base", "HEAD", "--skip-noop", "pkg/a.go"}, &out, &errb); code != 0 {
+		t.Fatalf("explain --skip-noop: exit %d stderr=%s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "semantic no-op") {
+		t.Fatalf("unexpected explain --skip-noop output:\n%s", out.String())
+	}
+}

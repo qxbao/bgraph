@@ -1,0 +1,36 @@
+NuGet packages.lock.json requested-only / formatting edit leaves resolved closure unchanged and selects no tests.
+-- base/src/App/App.csproj --
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+</Project>
+-- base/src/App/packages.lock.json --
+{
+  "version": 1,
+  "dependencies": {
+    "net8.0": {
+      "Newtonsoft.Json": {
+        "type": "Direct",
+        "requested": "[13.0.1, )",
+        "resolved": "13.0.3",
+        "contentHash": "sha512-abc"
+      }
+    }
+  }
+}
+-- head/src/App/packages.lock.json --
+{
+  "version": 1,
+  "dependencies": {
+    "net8.0": {
+      "Newtonsoft.Json": {
+        "type": "Direct",
+        "requested": "[13.0.3, )",
+        "resolved": "13.0.3",
+        "contentHash": "sha512-abc"
+      }
+    }
+  }
+}
+-- want --
+scope none
+noselect dotnet:src/App/App.csproj

@@ -51,7 +51,7 @@ func sbtCommands(k jvmKey, tests []model.SelectedTest, opt Options) ([]Command, 
 			Note:    "the subproject set of this sbt build is computed or cannot be passed individually: running the whole build",
 		}}, []string{sbtNote}
 	}
-	cmds, bn := batchWith(jvm.RunnerSbt, k.root, prefix, dedupe(tasks), nil, rEnv, maxArgs(opt))
+	cmds, bn := batchWith(jvm.RunnerSbt, k.root, prefix, dedupeOrder(tasks, opt.failFast()), nil, rEnv, maxArgs(opt))
 	return cmds, append([]string{sbtNote}, bn...)
 }
 
@@ -100,7 +100,7 @@ func millCommands(k jvmKey, tests []model.SelectedTest, opt Options) ([]Command,
 	// separator adds while batching, so batches still respect the command-line limit.
 	const pad = "\x00\x00"
 	padded := make([]string, 0, len(tasks))
-	for _, t := range dedupe(tasks) {
+	for _, t := range dedupeOrder(tasks, opt.failFast()) {
 		padded = append(padded, t+pad)
 	}
 	cmds, bn := batchWith(jvm.RunnerMill, k.root, prefix, padded, nil, rEnv, maxArgs(opt))

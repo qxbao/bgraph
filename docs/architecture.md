@@ -22,8 +22,8 @@ does not have (code that computes import paths, build logic it cannot evaluate),
 | Term | Meaning |
 |---|---|
 | **Change** | The files that differ between a *base* commit and a *head* (a commit, or the working tree including staged, unstaged and untracked files). |
-| **Test unit** | The smallest thing bgraph can select soundly: a test file (Node, Python, Ruby, including Cucumber feature files), a Cargo target, a Go package, a Maven module or Gradle project, an MSBuild project, or a PHP project. |
-| **Project** | An ecosystem's project directory (`package.json`, Python project, Ruby project, crate, Go module, Maven module, .NET project...). Widenings are scoped to projects. |
+| **Test unit** | The smallest thing bgraph can select soundly: a test file (Node, Python, Ruby incl. Cucumber `.feature` files, Dart/Flutter, Elixir), a Cargo target, a Go package, a Maven module / Gradle project / sbt subproject / Mill module, an MSBuild project, a PHP Composer project, a SwiftPM test target or package, a CTest/Meson registered test or native build project, or a Zig test root or `build.zig` step. |
+| **Project** | An ecosystem's project directory (`package.json`, Python project, Ruby project, crate, Go module, Maven/Gradle/sbt/Mill module, .NET project, Composer project, `Package.swift`, CMake/Meson root, `pubspec.yaml`, `build.zig`, `mix.exs`...). Widenings are scoped to projects. |
 | **Ecosystem** | A language integration: it analyzes one tree into roles, edges, unresolved imports and test units, and classifies changes to its own manifests, configs and lockfiles. |
 | **Widening** | A record `{tier, reason, path, scope, detail, suggest}` explaining why the selection is wider than the graph alone. |
 
@@ -116,6 +116,7 @@ These codes are stable and appear in the `reason` field of `widening` and `warni
 | `generated_output` | module | (detail of an `unknown_import`) an import of a git-ignored build output; describe it with [`[[generated]]`](configuration.md#generated). |
 | `submodule` | full | A submodule pointer changed. |
 | `symlink_outside` | module or full | A symbolic link involved in the change cannot be followed: its target is outside the repository, absolute, dangling, or part of a link cycle. See [symbolic links](#paths-case-symlinks-and-lfs). |
+| `schema_contract_widened` | full | A `.proto`, OpenAPI/Swagger, GraphQL (`.graphql`/`.gql`) or SQL migration/schema file failed to parse or used dynamic/unresolvable contract bindings (`$ref`, dynamic SQL `EXECUTE`/`PREPARE`/`DO`, `ALTER TABLE RENAME`). |
 | `internal_error` | full | bgraph's own failure (analysis error, invalid glob edge, cancelled context). |
 
 Warnings (never change the scope):
@@ -151,6 +152,7 @@ a change to `To` can affect `From`.
 | `pattern` | a glob edge (below), including `//go:embed` patterns and the edges of `[[generated]]` and `[[dynamic]]` declarations |
 | `mock` | `jest.mock("./a")`, `vi.mock(...)`, Python `mock.patch("a.b")` |
 | `symlink` | a path that reads a file through a symbolic link (a file link, or a file under a directory link) depends on the target file |
+| `contract` | a cross-ecosystem schema/contract bridge edge linking a `.proto`, OpenAPI/Swagger, GraphQL or SQL migration/schema symbol node to generated stubs and consumer files |
 
 The kinds `mod`, `probe`, `generated` and `rule` are defined but not emitted today.
 
@@ -173,6 +175,8 @@ Some units are not files. Their unit's file list holds a single virtual node, an
 | `<bare:spec>` | an undeclared bare Node specifier (tracked through glob edges) |
 | `<pymod:module>` | a Python absolute import no import root resolves (tracked through glob edges) |
 | `<pyext:module>` | an external top-level Python module no import root resolves (read by the `uv.lock` / `poetry.lock` comparison) |
+| `<node-barrel:file>` | a JS/TS pure named re-export barrel hub (isolating unused re-exports for `import type`/`export type` and `"sideEffects": false` packages) |
+| `<proto:...>`, `<openapi:...>`, `<graphql:...>`, `<sql:...>` | cross-ecosystem contract symbol nodes bridging `.proto`, OpenAPI, GraphQL and SQL specs to consumers across languages (with early cutoff on comment/description/example-only spec edits) |
 
 Selection of such a unit is reachability of its virtual node.
 
@@ -251,9 +255,11 @@ repository root (other than the `ci` category) widens to `module` over the subtr
 its own directory, instead of `full`. A file excluded by [`[index] exclude`](configuration.md#index) is never a global
 input.
 
-Harmless files are ignored when no ecosystem claims them: `LICENSE*`, `COPYING*`, `NOTICE*` (root), `**/.gitignore`,
-`CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS`, `.github/ISSUE_TEMPLATE/**`, `.github/PULL_REQUEST_TEMPLATE*`,
-`.github/FUNDING.yml`, `.mailmap`.
+Harmless files are ignored when no ecosystem claims them and no graph edge points to them: `LICENSE*`, `COPYING*`,
+`NOTICE*` (root), `**/.gitignore`, `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS`, `.github/ISSUE_TEMPLATE/**`,
+`.github/PULL_REQUEST_TEMPLATE*`, `.github/FUNDING.yml`, `.mailmap`, and coding-agent configuration files (`.mcp.json`,
+`.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml`, `.cursor/mcp.json`,
+`.vscode/mcp.json`).
 
 Documentation files (`**/*.md`, `**/*.markdown`, `**/*.rst`, `**/*.adoc`) are ignored too, but only when they are not
 graph nodes: a Markdown file that is embedded, imported or collected as a test still selects its dependents.
@@ -281,19 +287,24 @@ graph nodes: a Markdown file that is embedded, imported or collected as a test s
 
 ## Index and caches
 
-bgraph keeps three kinds of state, all outside the repository, in the user cache directory
-(`<user cache dir>/bgraph/<hash of the repository path>/`, overridden by `$BGRAPH_CACHE_DIR/<hash of the repository path>/`
-or `--state-dir DIR`; a state directory inside the repository is an error, since its files would show up as changes):
+bgraph keeps its durable state outside the repository, in the user cache directory
+(`<user cache dir>/bgraph/<hash of the git-common-dir or repository path>/`, shared automatically across linked
+`git worktree` checkouts and overridden by `$BGRAPH_CACHE_DIR/<hash>/` or `--state-dir DIR`; a state directory inside
+the repository is an error, since its files would show up as changes):
 
 | Store | Content | Keyed by |
 |---|---|---|
-| `scan.sqlite` | per-file import scan results (a row not used for 30 days is deleted) | file content (blob OID) and the scanner version |
-| `analysis/` | per-ecosystem analysis of commit trees (least recently used evicted beyond 220 files or 512 MiB; an empty analysis is a zero-byte `.empty` marker) | ecosystem and its version, scanner version, commit, `bgraph.toml` content |
+| `scan.sqlite` | per-file import and literal scan results (batched WAL flushes; a row not used for 30 days is deleted) | file content (blob OID) and the scanner version |
+| `analysis/` | `BGS1` interned-string binary snapshots of commit-tree analyses (least recently used evicted beyond 220 files or 512 MiB; an empty analysis is a zero-byte `.empty` marker) | ecosystem and its version, scanner version, commit, `bgraph.toml` content |
 | `dynamic/<eco>.jsonl` | records of the [dynamic layer](dynamic-layer.md) | unit and environment |
+| `audit_history.sqlite` | shadow-audit `(unit, GitTreeSHA)` outcomes (flake disambiguation) and per-unit duration medians (LPT sharding) | unit ID and git tree SHA |
+| `results.sqlite` | opt-in verifying-trace (`VT`) passing test result cache (`--reuse-passed`, `audit --record-results`) | unit ID and transitive closure + config/lockfile/launcher fingerprint |
 
-The caches are accelerators only: a locked, corrupt or unwritable store degrades to memory with a warning and never
-changes a selection; the CLI prints these warnings on stderr. Unchanged files are not read again; the working tree is
-re-analyzed on each query (the scan cache makes that cheap). A long-lived process (`bgraph mcp`, a library `Index`) also keeps trees and analyses in memory.
+The caches are accelerators only: a locked, corrupt or unwritable store degrades to memory (or self-heals) with a
+warning and never changes a selection; the CLI prints these warnings on stderr. Unchanged files are not read again.
+Long-lived processes (`bgraph mcp`, `bgraph serve`, a library `Index`) also keep commit trees and racy-safe working-tree
+per-ecosystem analyses memoized in memory so unaffected ecosystems skip both `Prefetch` and `Analyze` on single-language
+edits.
 
 `bgraph index` analyzes the working tree and prints counts (files, edges, units, unresolved imports, elapsed time).
 

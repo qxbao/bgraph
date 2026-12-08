@@ -150,12 +150,18 @@ func TestParseModFile(t *testing.T) {
 
 func TestForeignRoots(t *testing.T) {
 	got := foreignRoots([]string{"go.mod", "main.go", "package.json", "web/package.json", "web/src/a.ts", "py/pyproject.toml",
-		"svc/App.csproj", "mixed/package.json", "mixed/tools/gen.go", "node_modules/x/package.json"})
-	want := map[string]bool{"web": true, "py": true, "svc": true}
+		"svc/App.csproj", "vb/App.vbproj", "mixed/package.json", "mixed/tools/gen.go", "node_modules/x/package.json",
+		"rb/Gemfile", "php/composer.json", "ios/Package.swift", "mobile/pubspec.yaml", "cpp/CMakeLists.txt",
+		"cpp2/meson.build", "zig/build.zig", "ex/mix.exs", "scala/build.sbt", "mill/build.mill", "mill2/build.sc"})
+	want := map[string]bool{
+		"web": true, "py": true, "svc": true, "vb": true,
+		"rb": true, "php": true, "ios": true, "mobile": true, "cpp": true,
+		"cpp2": true, "zig": true, "ex": true, "scala": true, "mill": true, "mill2": true,
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("foreign roots %v, want %v", got, want)
 	}
-	if !underForeign("web/src", got) || underForeign("mixed/tools", got) || underForeign(".", got) {
+	if !underForeign("web/src", got) || !underForeign("ex/lib", got) || !underForeign("mobile/lib", got) || underForeign("mixed/tools", got) || underForeign(".", got) {
 		t.Fatal("underForeign")
 	}
 }

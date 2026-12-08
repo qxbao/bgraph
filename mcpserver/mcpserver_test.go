@@ -156,7 +156,7 @@ func TestServer(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"affected_tests", "dependents_of", "explain_selection", "repo_status", "test_commands", "unresolved_imports"}) {
+	if !slices.Equal(names, []string{"affected_tests", "dependents_of", "explain_selection", "impact_preview", "repo_status", "test_commands", "unresolved_imports"}) {
 		t.Fatalf("tools = %v", names)
 	}
 

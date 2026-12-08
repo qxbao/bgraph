@@ -45,19 +45,21 @@ func rubyCommands(tests []model.SelectedTest, opt Options) ([]Command, []string)
 		}
 		groups[k] = append(groups[k], t)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if a.project != b.project {
-			return a.project < b.project
-		}
-		if a.runner != b.runner {
-			return a.runner < b.runner
-		}
-		if a.config != b.config {
-			return a.config < b.config
-		}
-		return a.setup < b.setup
-	})
+	if !opt.failFast() {
+		sort.Slice(keys, func(i, j int) bool {
+			a, b := keys[i], keys[j]
+			if a.project != b.project {
+				return a.project < b.project
+			}
+			if a.runner != b.runner {
+				return a.runner < b.runner
+			}
+			if a.config != b.config {
+				return a.config < b.config
+			}
+			return a.setup < b.setup
+		})
+	}
 	var cmds []Command
 	notes := []string{rubyNote}
 	for _, k := range keys {
@@ -140,7 +142,7 @@ func rubyCommands(tests []model.SelectedTest, opt Options) ([]Command, []string)
 			notes = append(notes, k.project+"/"+k.runner+": running the whole project suite")
 			continue
 		}
-		c, n := batchWith(k.runner, k.project, prefix, dedupe(args), suffix, rEnv, maxArgs(opt))
+		c, n := batchWith(k.runner, k.project, prefix, dedupeOrder(args, opt.failFast()), suffix, rEnv, maxArgs(opt))
 		cmds = append(cmds, c...)
 		notes = append(notes, n...)
 	}

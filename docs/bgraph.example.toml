@@ -216,37 +216,29 @@ reason = "The test environment loads these services lazily through ordinary Ruby
 # config, manifest or lockfile). It is not proven safe by research: enable it per
 # ecosystem after evaluating it on your repository. `bgraph affected --dynamic` enables it for one run.
 #
-#   ecosystems       : ecosystems to narrow: "python", "node", "jvm". "jvm" is different (docs/dynamic-layer.md §9): it narrows
-#                      the selected Maven modules / Gradle projects to the test classes whose recorded run (one fresh
-#                      test JVM per class with a java agent, `bgraph record --eco jvm`) reaches a changed file; the
-#                      modules are still built. Only when every changed file is a modified .java/.kt file of a compiled
-#                      source root (or a documentation file) and no constant, annotation default or Kotlin const val
-#                      changed; never with Lombok. JDK: JAVA_HOME, else java on PATH.
+#   ecosystems       : ecosystems to narrow: "python", "node", "jvm", "dotnet", "ruby", "php", "go", "rust", "dart",
+#                      "elixir".
+#                      "jvm" and "dotnet" narrow selected modules/projects to the test classes whose recorded run
+#                      (docs/dynamic-layer.md §9) reaches a changed file; "ruby" narrows test files per changed method
+#                      (§10); "php" narrows Composer projects to affected test files/functions (§11); "go" and "rust"
+#                      narrow packages/targets to affected test functions (§12, §13); "dart" and "elixir" narrow test
+#                      files per changed function/method body (§14, §15).
 #   python           : interpreter for `bgraph record` and the environment fingerprint ("python" on PATH by default;
 #                      a path with a separator is relative to the repo root, e.g. ".venv/Scripts/python.exe").
 #   node             : node executable for `bgraph record` and the Node fingerprint ("node" on PATH by default).
+#   ruby             : ruby executable for `bgraph record --eco ruby`, the Ruby fingerprint and compile validation
+#                      ("ruby" on PATH by default; docs/dynamic-layer.md §10).
 #   php              : PHP executable for `bgraph record --eco php` (it must load Xdebug 3), the PHP fingerprint and the
-#                      tokenizer cross-check of changed files ("php" on PATH by default). The "php" ecosystem narrows a
-#                      selected Composer project to the test files whose recorded run (one process tree per test file,
-#                      docs/dynamic-layer.md §11) included, read, stat'ed or listed a changed file, or executed a changed
-#                      function when every change lies inside function bodies. PHPUnit >= 10 or Pest >= 2 with a PHPUnit
-#                      XML configuration; only modified PHP code files or documentation files.
-#   go               : go command for `bgraph record --eco go` and the Go fingerprint ("go" on PATH by default). The "go"
-#                      ecosystem narrows a selected package to the top-level test functions whose recorded run (one
-#                      process per function with Go coverage, docs/dynamic-layer.md §12) executed a changed function;
-#                      the package is still built (`-run '^$'` when none is kept). Only when every changed file is a
-#                      modified .go file whose changes lie inside function bodies, a test file or a documentation file.
+#                      tokenizer cross-check of changed files ("php" on PATH by default; docs/dynamic-layer.md §11).
+#   go               : go command for `bgraph record --eco go` and the Go fingerprint ("go" on PATH by default; §12).
 #   cargo            : cargo command for `bgraph record --eco rust` and the Rust fingerprint ("cargo" on PATH by default;
-#                      recording also needs llvm-profdata and llvm-cov via `rustup component add llvm-tools-preview`).
-#                      The "rust" ecosystem narrows selected lib, bin and integration test targets to the test functions
-#                      whose recorded run (one process per function with LLVM source-based coverage,
-#                      docs/dynamic-layer.md §13) executed a changed concrete function; the target is still compiled
-#                      (`--no-run` when none is kept). Only when every changed file is a modified .rs file whose changes
-#                      lie inside eligible concrete function bodies, a test file or an unreferenced documentation file.
+#                      recording also needs llvm-profdata and llvm-cov via `rustup component add llvm-tools-preview`; §13).
 #   dart / flutter   : Dart and Flutter executables for `bgraph record --eco dart`, package fingerprints and `dart analyze`
-#                      compile validation ("dart" / "flutter" on PATH by default; docs/dynamic-layer.md §13). Narrows
+#                      compile validation ("dart" / "flutter" on PATH by default; docs/dynamic-layer.md §14). Narrows
 #                      selected Dart and Flutter test files (excluding whole-package and integration_test units) using
 #                      per-test-file VM/LCOV coverage, a runtime-I/O audit, a body guard and `dart analyze`. Off by default.
+#   elixir           : Elixir executable for `bgraph record --eco elixir`, OTP `:cover` recording, portable fingerprints,
+#                      and `Code.string_to_quoted/2` AST verification ("elixir" on PATH by default; §15).
 #   trust_native_env : native extension modules installed in the environment (not CPython's own) do not make a
 #                      record incomplete; their versions are part of the fingerprint. Default false. (Node: the
 #                      toolchain addons of docs/dynamic-layer.md §8.3 are accepted without it.)
@@ -259,27 +251,44 @@ reason = "The test environment loads these services lazily through ordinary Ruby
 # ecosystems = ["python"]
 # python = ".venv/bin/python"
 # node = "node"
+# ruby = "ruby"
 # php = "php"
 # go = "go"
 # cargo = "cargo"
 # dart = "dart"
 # flutter = "flutter"
+# elixir = "elixir"
 # trust_native_env = false
 
 # ---------------------------------------------------------------------------------------------------------------------
 # [lockfile]: how a lockfile change is classified (docs/lockfiles.md).                         (NARROWING at L2)
 #
-#   level : "L1" (default) — pnpm-lock.yaml, package-lock.json and Cargo.lock: the projects whose resolved dependency
-#                            closure changed, plus the tests that import their files; the lockfile's root project
-#                            (workspace tooling) changing selects every project. Other formats and unreadable or
-#                            format-changed lockfiles stay at L0.
-#           "L2"           — npm and pnpm 6.x: within such a project, only the tests that import a changed direct
-#                            dependency; guarded (install scripts, peers, toolchain/@types, unimported dependency → L1).
+#   level : "L1" (default) — pnpm-lock.yaml, package-lock.json, yarn.lock, bun.lock, Cargo.lock, uv.lock, poetry.lock,
+#                            Gemfile.lock/gems.locked, NuGet packages.lock.json, and mix.lock: only projects whose
+#                            resolved dependency closure changed, plus tests that import their files.
+#           "L2"           — npm, pnpm 6.x (and 9.0 with v10 build allowlists), bun.lock, and pure-wheel uv.lock:
+#                            within such a project, only tests that import a changed dependency (guarded → L1).
 #           "L0"           — every project under the lockfile's directory.
 # ---------------------------------------------------------------------------------------------------------------------
 
 # [lockfile]
 # level = "L1"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [precision]: opt-in static-analysis precision knobs (docs/configuration.md#precision).               (NARROWING)
+#
+#   semantic_noop      : skip modified source/test files proven to have only comment or formatting changes (guarded
+#                        against fixture/embed data readers, build.rs, Go AST self-readers, Python inspect, and JS
+#                        Function.prototype.toString()). Default false (also `--skip-noop` on CLI).
+#   ignore_line_shifts : let semantic_noop skip comment/formatting edits even when token line numbers shift. Default false.
+#   barrel_narrowing   : let JS/TS pure named re-export barrels narrow runtime named imports even without
+#                        `"sideEffects": false` in package.json. Default false.
+# ---------------------------------------------------------------------------------------------------------------------
+
+# [precision]
+# semantic_noop = false
+# ignore_line_shifts = false
+# barrel_narrowing = false
 
 # ---------------------------------------------------------------------------------------------------------------------
 # [index]: files bgraph must not analyze, such as vendored third-party trees.                             (NARROWING)
@@ -304,17 +313,31 @@ reason = "The test environment loads these services lazily through ordinary Ruby
 #                          selects the full suite wherever it lies.
 #                          "subtree" — one below the repository root (CI files excepted) widens only to the subtree of
 #                          its project or directory, nested projects included.                           (NARROWING)
+#   order                : "alpha" (default) or "fail-fast" (prioritize previously_failed and 1-hop RTP_add tests before
+#                          widened suites without dropping any test).
+#   strip_coverage       : true — disable repo-wide coverage gates (--no-cov on pytest, --coverage=false on
+#                          vitest/jest/bun, -cover stripped on go) when `bgraph command` runs a narrowed (non-full)
+#                          selection; full-suite runs keep coverage thresholds enforced. Default false.
+#   rust_runner          : "auto" | "cargo" | "nextest" — emit `cargo nextest run` for Rust targets ("auto" detects
+#                          .config/nextest.toml) while always keeping `cargo test --doc` for doc-tests.
+#   python_launcher      : "python" | "uv" | "poetry" — default launcher prefix (`uv run` / `poetry run`) for Python
+#                          test commands (overridable per runner or project in [runner_launcher]).
 # ---------------------------------------------------------------------------------------------------------------------
 
 [options]
 max_changed = 5000
 # nested_global_inputs = "full"
+# order = "alpha"
+# strip_coverage = false
+# rust_runner = "auto"
+# python_launcher = "python"
 
 # ---------------------------------------------------------------------------------------------------------------------
-# [runner_args] / [runner_env]
-#   What your test command adds to a runner (build tags, markers, profiles, environment). Keys: a runner name ("go",
-#   "pytest", "jest", "maven"...) or "<runner>@<project directory>" (wins). The dynamic layer records each unit with them
-#   and uses a record only while they are unchanged; neutral flags (-v, -count=1, -timeout...) are ignored.
+# [runner_args] / [runner_env] / [runner_launcher]
+#   What your test command adds to a runner (build tags, markers, profiles, environment, uv/poetry launcher). Keys: a
+#   runner name ("go", "pytest", "unittest", "vitest", "jest", "bun", "cargo", "maven", "gradle", "sbt", "mill", "mix"...)
+#   or "<runner>@<project directory>" (wins). `bgraph command`, MCP `test_commands`, and `bgraph record` apply them;
+#   the dynamic layer uses a record only while effective arguments and environment stay unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 
 # [runner_args]
@@ -323,3 +346,6 @@ max_changed = 5000
 #
 # [runner_env]
 # go = ["CGO_ENABLED=0"]
+#
+# [runner_launcher]
+# "pytest@services/api" = "uv"

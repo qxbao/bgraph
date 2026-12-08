@@ -18,10 +18,10 @@ var builtinSubs = map[string]bool{
 	"promises": true, "posix": true, "win32": true, "web": true, "consumers": true, "strict": true, "types": true,
 }
 
-// isBuiltin: whether spec is a Node core module. The node: prefix is always built-in
-// (node:test, node:sqlite... exist only with the prefix).
+// isBuiltin: whether spec is a Node or Bun core module. The node: and bun: prefixes are always built-in
+// (node:test, node:sqlite, bun:test, bun:sqlite, bun:ffi... exist only with the prefix).
 func isBuiltin(spec string) bool {
-	if strings.HasPrefix(spec, "node:") {
+	if strings.HasPrefix(spec, "node:") || strings.HasPrefix(spec, "bun:") {
 		return true
 	}
 	name, sub, found := strings.Cut(spec, "/")

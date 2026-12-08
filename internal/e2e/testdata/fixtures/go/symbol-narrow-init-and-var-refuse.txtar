@@ -1,0 +1,51 @@
+Editing an unexported helper referenced by a package-level var initializer or init() refuses narrowing and selects all downstream packages.
+-- base/go.mod --
+module example.com/m
+
+go 1.25
+-- base/pkg/util/util.go --
+package util
+
+var cached = helper()
+
+func helper() int {
+	return 1
+}
+
+func HelperB() int {
+	return 20
+}
+-- base/pkg/util/util_test.go --
+package util
+
+import "testing"
+
+func TestUtil(t *testing.T) {}
+-- base/pkg/b/b.go --
+package b
+
+import "example.com/m/pkg/util"
+
+func UseB() int { return util.HelperB() }
+-- base/pkg/b/b_test.go --
+package b
+
+import "testing"
+
+func TestB(t *testing.T) {}
+-- head/pkg/util/util.go --
+package util
+
+var cached = helper()
+
+func helper() int {
+	return 2
+}
+
+func HelperB() int {
+	return 20
+}
+-- want --
+select go:pkg/util
+select go:pkg/b
+scope graph

@@ -1,0 +1,161 @@
+uv.lock L2 narrows a pure-wheel (-none-any.whl) registry bump to importers of the changed direct and transitive modules, skipping unrelated tests.
+-- base/bgraph.toml --
+[lockfile]
+level = "L2"
+-- base/pyproject.toml --
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = ["requests"]
+
+[dependency-groups]
+dev = ["pytest"]
+-- base/src/http_client.py --
+import requests
+
+
+def fetch():
+    return requests
+-- base/src/direct_urllib.py --
+import urllib3
+
+
+def pool():
+    return urllib3
+-- base/src/math_util.py --
+def add(a, b):
+    return a + b
+-- base/tests/test_http.py --
+from src.http_client import fetch
+
+
+def test_http():
+    assert fetch()
+-- base/tests/test_direct_urllib.py --
+from src.direct_urllib import pool
+
+
+def test_direct_urllib():
+    assert pool()
+-- base/tests/test_math.py --
+from src.math_util import add
+
+
+def test_math():
+    assert add(1, 2) == 3
+-- base/uv.lock --
+version = 1
+revision = 3
+requires-python = ">=3.10"
+
+[[package]]
+name = "demo"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "requests" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[[package]]
+name = "pluggy"
+version = "1.5.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/pluggy-1.5.0-py3-none-any.whl", hash = "sha256:p1" },
+]
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pluggy" },
+]
+wheels = [
+    { url = "https://example.invalid/pytest-8.0.0-py3-none-any.whl", hash = "sha256:pt1" },
+]
+
+[[package]]
+name = "requests"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "urllib3" },
+]
+wheels = [
+    { url = "https://example.invalid/requests-2.31.0-py3-none-any.whl", hash = "sha256:r1" },
+]
+
+[[package]]
+name = "urllib3"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/urllib3-2.0.0-py3-none-any.whl", hash = "sha256:u1" },
+]
+-- head/uv.lock --
+version = 1
+revision = 3
+requires-python = ">=3.10"
+
+[[package]]
+name = "demo"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "requests" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[[package]]
+name = "pluggy"
+version = "1.5.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/pluggy-1.5.0-py3-none-any.whl", hash = "sha256:p1" },
+]
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pluggy" },
+]
+wheels = [
+    { url = "https://example.invalid/pytest-8.0.0-py3-none-any.whl", hash = "sha256:pt1" },
+]
+
+[[package]]
+name = "requests"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "urllib3" },
+]
+wheels = [
+    { url = "https://example.invalid/requests-2.31.0-py3-none-any.whl", hash = "sha256:r1" },
+]
+
+[[package]]
+name = "urllib3"
+version = "2.0.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/urllib3-2.0.1-py3-none-any.whl", hash = "sha256:u2" },
+]
+-- want --
+notfull
+widen lock_changed
+select tests/test_http.py
+select tests/test_direct_urllib.py
+noselect tests/test_math.py

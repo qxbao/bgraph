@@ -1,0 +1,107 @@
+pnpm-workspace.yaml editing ONLY catalog alongside pnpm-lock.yaml narrows to the affected workspace instead of TierFull.
+-- base/package.json --
+{"name":"root","private":true,"devDependencies":{"vitest":"^1.0.0"}}
+-- base/pnpm-workspace.yaml --
+packages:
+  - "packages/*"
+catalog:
+  lodash: ^4.17.21
+-- base/packages/a/package.json --
+{"name":"a","dependencies":{"lodash":"catalog:"}}
+-- base/packages/a/src/a.ts --
+import _ from 'lodash'
+export const a = _.identity(1)
+-- base/packages/a/test/a.test.ts --
+import { a } from '../src/a'
+void a
+-- base/packages/b/package.json --
+{"name":"b","dependencies":{"ms":"^2.0.0"}}
+-- base/packages/b/test/b.test.ts --
+import ms from 'ms'
+void ms
+-- base/pnpm-lock.yaml --
+lockfileVersion: '9.0'
+
+catalogs:
+  default:
+    lodash:
+      specifier: ^4.17.21
+      version: 4.17.21
+
+importers:
+  .:
+    devDependencies:
+      vitest:
+        specifier: ^1.0.0
+        version: 1.0.0
+  packages/a:
+    dependencies:
+      lodash:
+        specifier: 'catalog:'
+        version: 4.17.21
+  packages/b:
+    dependencies:
+      ms:
+        specifier: ^2.0.0
+        version: 2.1.3
+
+packages:
+  lodash@4.17.21:
+    resolution: {integrity: sha512-l1}
+  ms@2.1.3:
+    resolution: {integrity: sha512-m1}
+  vitest@1.0.0:
+    resolution: {integrity: sha512-v1}
+
+snapshots:
+  lodash@4.17.21: {}
+  ms@2.1.3: {}
+  vitest@1.0.0: {}
+-- head/pnpm-workspace.yaml --
+packages:
+  - "packages/*"
+catalog:
+  lodash: ^4.17.22
+-- head/pnpm-lock.yaml --
+lockfileVersion: '9.0'
+
+catalogs:
+  default:
+    lodash:
+      specifier: ^4.17.22
+      version: 4.17.22
+
+importers:
+  .:
+    devDependencies:
+      vitest:
+        specifier: ^1.0.0
+        version: 1.0.0
+  packages/a:
+    dependencies:
+      lodash:
+        specifier: 'catalog:'
+        version: 4.17.22
+  packages/b:
+    dependencies:
+      ms:
+        specifier: ^2.0.0
+        version: 2.1.3
+
+packages:
+  lodash@4.17.22:
+    resolution: {integrity: sha512-l2}
+  ms@2.1.3:
+    resolution: {integrity: sha512-m1}
+  vitest@1.0.0:
+    resolution: {integrity: sha512-v1}
+
+snapshots:
+  lodash@4.17.22: {}
+  ms@2.1.3: {}
+  vitest@1.0.0: {}
+-- want --
+notfull
+widen lock_changed
+select packages/a/test/a.test.ts
+noselect packages/b/test/b.test.ts

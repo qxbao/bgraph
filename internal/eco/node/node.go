@@ -21,7 +21,7 @@ import (
 const Name = "node"
 
 // AnalyzerVersion: bump whenever the analysis/resolution rules change to invalidate stored analysis snapshots.
-const AnalyzerVersion = "node-26"
+const AnalyzerVersion = "node-28"
 
 // Eco is the Node ecosystem.
 type Eco struct {
@@ -39,7 +39,9 @@ type pkgInfo struct {
 	Name            string            `json:"name"`
 	Dependencies    map[string]string `json:"dependencies"`
 	DevDependencies map[string]string `json:"devDependencies"`
+	Scripts         map[string]string `json:"scripts"`
 	Jest            json.RawMessage   `json:"jest"`
+	SideEffects     json.RawMessage   `json:"sideEffects"`
 }
 
 func readPkg(t tree.Tree, p string) (*pkgInfo, error) {
@@ -112,7 +114,7 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 	var aliases []resolve.Alias
 	for _, pr := range projDirs {
 		dir, pi := pr.Dir, pkgs[pr.Dir]
-		tc := readTestConfig(t, dir, pi.Jest, cfgByProj[dir])
+		tc := readTestConfig(t, dir, pkgs, workspaces, pi.Jest, cfgByProj[dir])
 		configs[dir] = tc
 		aliases = append(aliases, tc.aliases...)
 		for _, f := range tc.files {
@@ -145,7 +147,7 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 	mockDirProjects := map[string][]string{}
 	for _, pr := range projDirs {
 		dir := pr.Dir
-		if detectRunner(pkgs, dir) != "jest" {
+		if !projectMayUseJest(pkgs, configs, dir) {
 			continue
 		}
 		seenMD := map[string]bool{}
@@ -197,6 +199,9 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 
 	// 3. Scan and resolve every JS/TS file belonging to a project.
 	var tests []string
+	jsScans := map[string]*model.JSScan{}
+	uncertainFiles := map[string]bool{}
+	fileImportRunner := map[string]string{}
 	for _, p := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -224,6 +229,14 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 		if proj == "" {
 			continue // JS outside every package.json: not in this ecosystem (the selector treats it as an unknown file)
 		}
+		res, err := sc.Scan(t, p)
+		if err != nil {
+			return nil, fmt.Errorf("scan %s: %w", p, err)
+		}
+		impRunner := importRunnerOf(res.Imports)
+		if impRunner != "" {
+			fileImportRunner[p] = impRunner
+		}
 		// Runner config in an ancestor project (jest.config.js at the monorepo root) also applies to files in child packages: union.
 		inConfig := false
 		for d := proj; ; d = path.Dir(d) {
@@ -235,19 +248,22 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 				break
 			}
 		}
-		if isTestFile(p, detectRunner(pkgs, proj)) || inConfig {
+		effRunner := detectProjectRunner(pkgs, configs, proj)
+		if impRunner == "bun" {
+			effRunner = "bun"
+		}
+		if isTestFile(p, effRunner) || inConfig {
 			a.Roles[p] = model.RoleTest
 			tests = append(tests, p)
 		} else if _, ok := a.Roles[p]; !ok {
 			a.Roles[p] = model.RoleSource
 		}
-		res, err := sc.Scan(t, p)
-		if err != nil {
-			return nil, fmt.Errorf("scan %s: %w", p, err)
-		}
 		if res.Uncertain {
+			uncertainFiles[p] = true
 			a.Unresolved = append(a.Unresolved, model.Unresolved{File: p, Spec: "*", Class: model.UnresolvedUncertainScan,
 				ScopeTier: model.TierModule, ScopeDir: "", Detail: res.UncertainReason})
+		} else if isJS(p) && res.JS != nil {
+			jsScans[p] = res.JS
 		}
 		for _, imp := range res.Imports {
 			e.addImport(a, r, t, p, proj, imp, jestMocks[proj])
@@ -282,15 +298,41 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 	isTest := make(map[string]bool, len(tests))
 	for _, tf := range tests {
 		isTest[tf] = true
+	}
+	internalDeps := map[string][]string{}
+	for _, ed := range a.Edges {
+		if ed.Kind == model.EdgeImport || ed.Kind == model.EdgeReExport {
+			internalDeps[ed.From] = append(internalDeps[ed.From], ed.To)
+		}
+	}
+	for _, tf := range tests {
 		dir := projectOf(tf)
-		a.Tests = append(a.Tests, model.TestUnit{Eco: Name, ID: tf, Project: dir, Files: []string{tf}, Runner: detectRunner(pkgs, dir)})
+		run := resolveTestRunner(tf, dir, pkgs, configs, fileImportRunner, internalDeps, isTest)
+		a.Tests = append(a.Tests, model.TestUnit{Eco: Name, ID: tf, Project: dir, Files: []string{tf}, Runner: run})
 	}
 	// Test-file pattern computed by code (template/variable): unknown which files are tests → "whole project" unit (the runner runs the whole project).
 	// Without it, an unrecognized test would never be selected (babel: testRegex is a template with expressions).
 	for _, pr := range projDirs {
 		dir, tc := pr.Dir, configs[pr.Dir]
-		if tc.testsOpaque {
-			a.Tests = append(a.Tests, model.TestUnit{Eco: Name, ID: wholeUnitID(dir), Project: dir, Runner: detectRunner(pkgs, dir), Whole: true})
+		if !tc.testsOpaque {
+			continue
+		}
+		defRun := detectProjectRunner(pkgs, configs, dir)
+		var opaqueRunners []string
+		for _, rc := range tc.runners {
+			if rc.testsOpaque && rc.runner != "" && !slices.Contains(opaqueRunners, rc.runner) {
+				opaqueRunners = append(opaqueRunners, rc.runner)
+			}
+		}
+		if len(opaqueRunners) == 0 {
+			opaqueRunners = []string{defRun}
+		}
+		for _, rName := range opaqueRunners {
+			id := wholeUnitID(dir)
+			if len(opaqueRunners) > 1 || rName != defRun {
+				id = "<all-tests:" + rName + ":" + dir + ">"
+			}
+			a.Tests = append(a.Tests, model.TestUnit{Eco: Name, ID: id, Project: dir, Runner: rName, Whole: true})
 		}
 	}
 	testsByProj := make(map[string][]string, len(projDirs))
@@ -315,15 +357,19 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 		}
 		slices.Sort(targets)
 		targets = slices.Compact(targets)
+		isPreload := map[string]bool{}
+		for _, pl := range tc.preloads {
+			isPreload[pl] = true
+		}
 		globs := slices.Clone(tc.implicitGlobs)
 		slices.Sort(globs)
 		globs = slices.Compact(globs)
 		for _, tf := range projTests {
 			// An exact path (may contain "[id]", "{x}") is a regular edge; a glob (with literal parts escaped) is a pattern edge.
 			// A test file named in the config (include, exclude, shard lists) selects tests: it is not an input of the other
-			// tests (if one imports it, that is a scanned edge of its own).
+			// tests (if one imports it, that is a scanned edge of its own), except explicit preload scripts (bunfig.toml [test] preload).
 			for _, tg := range targets {
-				if tg != tf && !isTest[tg] {
+				if tg != tf && (!isTest[tg] || isPreload[tg]) {
 					a.Edges = append(a.Edges, model.Edge{From: tf, To: tg, Kind: model.EdgeImplicit, Provenance: model.ProvScan, Spec: "test config"})
 				}
 			}
@@ -362,6 +408,11 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 		// still reaches every test through the config.
 		a.Unresolved = slices.DeleteFunc(a.Unresolved, func(u model.Unresolved) bool { return declSources[u.File] })
 	}
+	var brokenDirs []string
+	for _, bc := range brokenConfigs {
+		brokenDirs = append(brokenDirs, bc.dir)
+	}
+	e.narrowBarrels(a, r, pkgs, projectOf, isTest, jestMocks, brokenDirs, jsScans, uncertainFiles)
 	return a, nil
 }
 
@@ -585,13 +636,48 @@ func escapeGlob(s string) string {
 	return b.String()
 }
 
-// detectRunner guesses the runner of project dir from its own dependencies, then the root's.
-func detectRunner(pkgs map[string]*pkgInfo, dir string) string {
+// detectProjectRunner determines the default test runner of project dir from its own scripts/configs/dependencies,
+// then each ancestor project's. Unit-test runners take precedence as the project default when paired with
+// @playwright/test (Playwright tests in multi-runner projects are selected via per-file imports and playwright.config.*).
+func detectProjectRunner(pkgs map[string]*pkgInfo, configs map[string]testConfig, dir string) string {
 	for d := dir; ; d = path.Dir(d) {
-		if pi, ok := pkgs[d]; ok {
-			for _, name := range []string{"vitest", "jest", "@playwright/test", "mocha", "ava"} {
+		pi, hasPkg := pkgs[d]
+		tc, hasCfg := configs[d]
+		if hasPkg && invokesBunTest(pi.Scripts["test"]) {
+			return "bun"
+		}
+		if hasPkg {
+			for _, name := range []string{"vitest", "jest", "mocha", "ava"} {
 				if pi.DevDependencies[name] != "" || pi.Dependencies[name] != "" {
-					return strings.TrimPrefix(strings.TrimSuffix(name, "/test"), "@")
+					return name
+				}
+			}
+		}
+		if hasCfg && tc.hasBunTest {
+			return "bun"
+		}
+		if hasPkg && (pi.DevDependencies["@playwright/test"] != "" || pi.Dependencies["@playwright/test"] != "") {
+			return "playwright"
+		}
+		if d == "." || d == "/" || d == "" {
+			break
+		}
+	}
+	return "node-test"
+}
+
+func projectMayUseJest(pkgs map[string]*pkgInfo, configs map[string]testConfig, dir string) bool {
+	if detectProjectRunner(pkgs, configs, dir) == "jest" {
+		return true
+	}
+	for d := dir; ; d = path.Dir(d) {
+		if pi, ok := pkgs[d]; ok && (pi.DevDependencies["jest"] != "" || pi.Dependencies["jest"] != "" || len(pi.Jest) > 0) {
+			return true
+		}
+		if tc, ok := configs[d]; ok {
+			for _, rc := range tc.runners {
+				if rc.runner == "jest" {
+					return true
 				}
 			}
 		}
@@ -599,7 +685,181 @@ func detectRunner(pkgs map[string]*pkgInfo, dir string) string {
 			break
 		}
 	}
-	return "node-test"
+	return false
+}
+
+// invokesBunTest reports whether a package.json script string invokes `bun test` (e.g. `bun test`, `NODE_ENV=test bun test ./src`).
+func invokesBunTest(script string) bool {
+	if !strings.Contains(script, "bun") {
+		return false
+	}
+	sep := strings.NewReplacer("&&", "\n", "||", "\n", ";", "\n", "|", "\n")
+	for _, seg := range strings.Split(sep.Replace(script), "\n") {
+		fields := strings.Fields(seg)
+		for len(fields) > 0 && strings.Contains(fields[0], "=") && !strings.HasPrefix(fields[0], "-") {
+			fields = fields[1:]
+		}
+		if len(fields) < 2 {
+			continue
+		}
+		exe := path.Base(strings.ReplaceAll(fields[0], "\\", "/"))
+		exe = strings.TrimSuffix(exe, ".exe")
+		if exe != "bun" {
+			continue
+		}
+		for _, tok := range fields[1:] {
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			if tok == "test" {
+				return true
+			}
+			break
+		}
+	}
+	return false
+}
+
+// importRunnerOf returns the test runner uniquely identified by a file's scanned imports ("" when none).
+func importRunnerOf(imps []model.ImportRef) string {
+	var found string
+	set := func(r string) {
+		if found == "" {
+			found = r
+		}
+	}
+	for _, imp := range imps {
+		if imp.Dynamic {
+			continue
+		}
+		sp := imp.Spec
+		switch {
+		case sp == "@playwright/test" || strings.HasPrefix(sp, "@playwright/test/") ||
+			sp == "playwright/test" || strings.HasPrefix(sp, "@playwright/experimental-ct-"):
+			return "playwright"
+		case sp == "bun:test":
+			return "bun"
+		case sp == "vitest" || strings.HasPrefix(sp, "vitest/"):
+			set("vitest")
+		case sp == "@jest/globals":
+			set("jest")
+		case sp == "node:test":
+			set("node-test")
+		case sp == "ava":
+			set("ava")
+		}
+	}
+	return found
+}
+
+// resolveTestRunner determines the runner of one test file tf in project dir, supporting multi-runner coexistence
+// (such as Vitest/Jest/Bun unit tests alongside Playwright E2E specs in one package.json).
+func resolveTestRunner(
+	tf, dir string,
+	pkgs map[string]*pkgInfo,
+	configs map[string]testConfig,
+	fileImportRunner map[string]string,
+	internalDeps map[string][]string,
+	isTest map[string]bool,
+) string {
+	// 1. Direct test-framework import in tf itself.
+	if r := fileImportRunner[tf]; r != "" {
+		return r
+	}
+
+	// 2. Per-config (runner, testDir / include / testMatch / testRegex) matching across dir and ancestor projects.
+	bestRunner := ""
+	bestScore := 0
+	excludedBy := map[string]bool{}
+	bonus := 5
+	for d := dir; ; d = path.Dir(d) {
+		if tc, ok := configs[d]; ok {
+			for _, rc := range tc.runners {
+				score, excl := rc.matchScore(tf, d)
+				if excl {
+					excludedBy[rc.runner] = true
+					continue
+				}
+				if score > 0 && score+bonus > bestScore {
+					bestScore = score + bonus
+					bestRunner = rc.runner
+				}
+			}
+		}
+		bonus = 0
+		if d == "." || d == "/" || d == "" {
+			break
+		}
+	}
+	if bestRunner != "" {
+		return bestRunner
+	}
+
+	// 3. Transitive internal helper import (e.g. e2e/checkout.spec.ts -> e2e/fixtures.ts -> @playwright/test).
+	if deps := internalDeps[tf]; len(deps) > 0 {
+		seen := map[string]bool{tf: true}
+		queue := slices.Clone(deps)
+		var helperRunners []string
+		for len(queue) > 0 && len(seen) < 64 {
+			cur := queue[0]
+			queue = queue[1:]
+			if seen[cur] || isTest[cur] {
+				continue
+			}
+			seen[cur] = true
+			if r := fileImportRunner[cur]; r != "" && !slices.Contains(helperRunners, r) {
+				helperRunners = append(helperRunners, r)
+			}
+			queue = append(queue, internalDeps[cur]...)
+		}
+		if len(helperRunners) == 1 {
+			return helperRunners[0]
+		}
+	}
+
+	// 4. Default project runner; if its config explicitly excluded tf, fall back to another declared runner in the project.
+	def := detectProjectRunner(pkgs, configs, dir)
+	if excludedBy[def] {
+		for _, cand := range declaredRunners(pkgs, configs, dir) {
+			if cand != def && !excludedBy[cand] {
+				return cand
+			}
+		}
+	}
+	return def
+}
+
+func declaredRunners(pkgs map[string]*pkgInfo, configs map[string]testConfig, dir string) []string {
+	var out []string
+	add := func(r string) {
+		if r != "" && !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	for d := dir; ; d = path.Dir(d) {
+		if pi, ok := pkgs[d]; ok {
+			if invokesBunTest(pi.Scripts["test"]) {
+				add("bun")
+			}
+			for _, name := range []string{"vitest", "jest", "@playwright/test", "mocha", "ava"} {
+				if pi.DevDependencies[name] != "" || pi.Dependencies[name] != "" {
+					add(strings.TrimPrefix(strings.TrimSuffix(name, "/test"), "@"))
+				}
+			}
+		}
+		if tc, ok := configs[d]; ok {
+			if tc.hasBunTest {
+				add("bun")
+			}
+			for _, rc := range tc.runners {
+				add(rc.runner)
+			}
+		}
+		if d == "." || d == "/" || d == "" {
+			break
+		}
+	}
+	return out
 }
 
 // isBareSpec: a package name (may carry a subpath), not relative/absolute/#/URL.

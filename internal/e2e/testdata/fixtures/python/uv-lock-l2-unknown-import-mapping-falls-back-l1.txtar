@@ -1,0 +1,63 @@
+uv.lock L2 refuses a pure-wheel package whose distribution-to-import mapping is unknown and falls back to L1.
+-- base/bgraph.toml --
+[lockfile]
+level = "L2"
+-- base/pyproject.toml --
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = ["mystery-dist"]
+-- base/tests/test_mystery.py --
+import weird_top_module
+
+
+def test_mystery():
+    assert weird_top_module
+-- base/tests/test_plain.py --
+def test_plain():
+    assert True
+-- base/uv.lock --
+version = 1
+revision = 3
+requires-python = ">=3.10"
+
+[[package]]
+name = "demo"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "mystery-dist" },
+]
+
+[[package]]
+name = "mystery-dist"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/mystery_dist-1.0.0-py3-none-any.whl", hash = "sha256:m1" },
+]
+-- head/uv.lock --
+version = 1
+revision = 3
+requires-python = ">=3.10"
+
+[[package]]
+name = "demo"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "mystery-dist" },
+]
+
+[[package]]
+name = "mystery-dist"
+version = "1.0.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/mystery_dist-1.0.1-py3-none-any.whl", hash = "sha256:m2" },
+]
+-- want --
+notfull
+widen lock_changed
+select tests/test_mystery.py
+select tests/test_plain.py

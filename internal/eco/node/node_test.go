@@ -81,3 +81,184 @@ func TestPreindexedMocksAndProjectTests(t *testing.T) {
 		t.Fatalf("missing root __mocks__ edge for packages/b/b.test.ts")
 	}
 }
+
+func TestMultiRunnerVitestJestAndPlaywrightCoexistence(t *testing.T) {
+	files := map[string]string{
+		"package.json": `{"name":"app","devDependencies":{"vitest":"^2.0.0","@playwright/test":"^1.49.0"}}`,
+		"vitest.config.ts": `import { defineConfig } from "vitest/config";
+export default defineConfig({ test: { globals: true, exclude: ["node_modules", "e2e/**"] } });`,
+		"playwright.config.ts": `import { defineConfig } from "@playwright/test";
+export default defineConfig({ testDir: "./e2e" });`,
+		"src/api.ts":                        `export const endpoint = "/v1/orders";`,
+		"src/math.test.ts":                  `import { endpoint } from "./api"; describe("math", () => { it("ok", () => expect(endpoint).toBeTruthy()); });`,
+		"src/direct.test.ts":                `import { describe, it, expect } from "vitest"; describe("d", () => it("x", () => expect(1).toBe(1)));`,
+		"e2e/fixtures.ts":                   `import { test as base } from "@playwright/test"; export const test = base.extend({});`,
+		"e2e/checkout.spec.ts":              `import { test } from "./fixtures"; import { endpoint } from "../src/api"; test("checkout", async () => { void endpoint; });`,
+		"e2e/smoke.spec.ts":                 `import { test, expect } from "@playwright/test"; test("smoke", async ({ page }) => { await expect(page).toBeTruthy(); });`,
+		"packages/j/package.json":           `{"name":"j","devDependencies":{"jest":"^29.0.0","@playwright/test":"^1.49.0"}}`,
+		"packages/j/jest.config.js":         `module.exports = { testPathIgnorePatterns: ["/node_modules/", "/tests-e2e/"] };`,
+		"packages/j/src/u.test.ts":          `test("u", () => expect(1).toBe(1));`,
+		"packages/j/tests-e2e/flow.spec.ts": `export {};`,
+	}
+	a, err := New(nil).Analyze(t.Context(), tree.NewMapTree(files), scancache.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runners := map[string]string{}
+	for _, u := range a.Tests {
+		runners[u.ID] = u.Runner
+	}
+	want := map[string]string{
+		"src/math.test.ts":                  "vitest",
+		"src/direct.test.ts":                "vitest",
+		"e2e/checkout.spec.ts":              "playwright",
+		"e2e/smoke.spec.ts":                 "playwright",
+		"packages/j/src/u.test.ts":          "jest",
+		"packages/j/tests-e2e/flow.spec.ts": "playwright",
+	}
+	for id, wantRunner := range want {
+		if got := runners[id]; got != wantRunner {
+			t.Errorf("unit %s: got runner %q, want %q (all=%v)", id, got, wantRunner, runners)
+		}
+	}
+	if role := a.Roles["e2e/fixtures.ts"]; role != model.RoleSource {
+		t.Errorf("e2e/fixtures.ts role = %q, want %q", role, model.RoleSource)
+	}
+	// Playwright's testDir must not create an implicit pattern edge from unit tests to e2e/**.
+	for _, ed := range a.Edges {
+		if ed.From == "src/math.test.ts" && strings.HasPrefix(ed.To, "e2e") {
+			t.Errorf("unexpected edge from unit test into e2e testDir: %+v", ed)
+		}
+	}
+}
+
+func TestBunRunnerDetectionAndBuiltins(t *testing.T) {
+	t.Run("bun_test_import_and_builtins", func(t *testing.T) {
+		files := map[string]string{
+			"package.json":      `{"name":"bun-svc","devDependencies":{"@types/bun":"latest"}}`,
+			"src/db.ts":         `import { Database } from "bun:sqlite"; import { serve } from "bun"; export { Database, serve };`,
+			"src/db.test.ts":    `import { describe, expect, test } from "bun:test"; import { Database } from "./db"; test("db", () => expect(Database).toBeDefined());`,
+			"src/extra_spec.ts": `import { test, expect } from "bun:test"; test("spec", () => expect(1).toBe(1));`,
+		}
+		a, err := New(nil).Analyze(t.Context(), tree.NewMapTree(files), scancache.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(a.Unresolved) != 0 {
+			t.Fatalf("expected 0 unresolved imports for bun:* builtins, got %+v", a.Unresolved)
+		}
+		got := map[string]string{}
+		for _, u := range a.Tests {
+			got[u.ID] = u.Runner
+		}
+		if got["src/db.test.ts"] != "bun" || got["src/extra_spec.ts"] != "bun" {
+			t.Fatalf("unexpected runners: %v", got)
+		}
+	})
+
+	t.Run("bunfig_and_script_with_playwright", func(t *testing.T) {
+		files := map[string]string{
+			"package.json":         `{"name":"fullstack-bun","scripts":{"test":"NODE_ENV=test bun test"},"devDependencies":{"@playwright/test":"^1.49.0"}}`,
+			"bunfig.toml":          "[test]\npreload = [\"./setup/happydom.ts\", \"./test-setup.ts\"]\n",
+			"setup/happydom.ts":    `export const dom = true;`,
+			"test-setup.ts":        `export const ready = true;`,
+			"playwright.config.ts": `export default { testDir: "./e2e" };`,
+			"src/app.test.ts":      `test("global bun test", () => {});`,
+			"e2e/home.spec.ts":     `import { test } from "@playwright/test"; test("home", async () => {});`,
+		}
+		a, err := New(nil).Analyze(t.Context(), tree.NewMapTree(files), scancache.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, u := range a.Tests {
+			got[u.ID] = u.Runner
+		}
+		if got["src/app.test.ts"] != "bun" || got["e2e/home.spec.ts"] != "playwright" {
+			t.Fatalf("expected bun + playwright coexistence, got %v", got)
+		}
+		for _, wantPreload := range []string{"setup/happydom.ts", "test-setup.ts"} {
+			found := false
+			for _, ed := range a.Edges {
+				if ed.From == "src/app.test.ts" && ed.To == wantPreload && ed.Kind == model.EdgeImplicit {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected implicit edge from src/app.test.ts to bunfig preload %s: %+v", wantPreload, a.Edges)
+			}
+		}
+	})
+
+	t.Run("bunfig_classify_toplevel_extensionless_and_failclosed_preload", func(t *testing.T) {
+		baseTree := tree.NewMapTree(map[string]string{
+			"packages/b/package.json": `{"name":"b"}`,
+			"packages/b/bunfig.toml":  "preload = [\"./top-setup\"]\n[test]\npreload = [\"./dir-setup\"]\n",
+		})
+		headWithoutBunfig := tree.NewMapTree(map[string]string{
+			"packages/b/package.json":       `{"name":"b"}`,
+			"packages/b/top-setup.ts":       `export const top = 1;`,
+			"packages/b/dir-setup/index.ts": `export const dir = 2;`,
+			"packages/b/src/a.test.ts":      `import { test } from "bun:test"; test("a", () => {});`,
+		})
+		e := New(nil)
+		aHead, err := e.Analyze(t.Context(), headWithoutBunfig, scancache.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Deleting bunfig.toml (absent from head tc.files) must still classify as test_config_changed scoped to packages/b.
+		ws, ok := e.ClassifyChange("packages/b/bunfig.toml", baseTree, headWithoutBunfig, aHead)
+		if !ok || len(ws) != 1 || ws[0].Reason != model.ReasonTestConfig || ws[0].Tier != model.TierModule || ws[0].Scope != "packages/b" {
+			t.Fatalf("ClassifyChange(deleted bunfig.toml) = (%+v, %v), want TierModule test_config_changed@packages/b", ws, ok)
+		}
+
+		// Top-level preload + extensionless & index preload resolution.
+		withPreloads := tree.NewMapTree(map[string]string{
+			"package.json":       `{"name":"b","devDependencies":{"happy-dom":"^15.0.0"}}`,
+			"bunfig.toml":        "preload = [\"./top-setup\", \"happy-dom\"]\n[test]\npreload = [\"./dir-setup\"]\n",
+			"top-setup.ts":       `export const top = 1;`,
+			"dir-setup/index.ts": `export const dir = 2;`,
+			"src/a.test.ts":      `test("a", () => {});`,
+		})
+		aPre, err := e.Analyze(t.Context(), withPreloads, scancache.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(aPre.Unresolved) != 0 {
+			t.Fatalf("expected 0 unresolved for resolved preloads, got %+v", aPre.Unresolved)
+		}
+		for _, wantPre := range []string{"top-setup.ts", "dir-setup/index.ts"} {
+			found := false
+			for _, ed := range aPre.Edges {
+				if ed.From == "src/a.test.ts" && ed.To == wantPre && ed.Kind == model.EdgeImplicit {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("missing implicit edge to %s: %+v", wantPre, aPre.Edges)
+			}
+		}
+
+		// Unresolvable relative preload fails closed via config_is_code widening.
+		missingPreload := tree.NewMapTree(map[string]string{
+			"package.json":  `{"name":"b"}`,
+			"bunfig.toml":   "[test]\npreload = [\"./does-not-exist\"]\n",
+			"src/a.test.ts": `test("a", () => {});`,
+		})
+		aMiss, err := e.Analyze(t.Context(), missingPreload, scancache.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sawOpaque := false
+		for _, u := range aMiss.Unresolved {
+			if strings.Contains(u.Detail, model.ReasonConfigIsCode+": bunfig.toml: preload") && u.ScopeTier == model.TierModule {
+				sawOpaque = true
+			}
+		}
+		if !sawOpaque {
+			t.Fatalf("expected fail-closed config_is_code unresolved for missing preload, got %+v", aMiss.Unresolved)
+		}
+	})
+}

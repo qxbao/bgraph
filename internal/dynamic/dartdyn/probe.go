@@ -248,6 +248,7 @@ type PackageConfig struct {
 	ConfigVersion int            `json:"configVersion"`
 	Packages      []PackageEntry `json:"packages"`
 	byName        map[string]*PackageEntry
+	sdkPins       map[string]string // sdkPinnedPackages -> exact version the Flutter SDK resolves
 }
 
 // LoadPackageConfig finds and reads .dart_tool/package_config.json for pkgDir, walking ancestors up to root (pub workspaces).
@@ -310,6 +311,7 @@ func parsePackageConfig(file string, b []byte) (*PackageConfig, error) {
 		e.libDir = libDir
 		pc.byName[e.Name] = e
 	}
+	pc.sdkPins = flutterSDKPins(&pc)
 	return &pc, nil
 }
 
@@ -439,11 +441,157 @@ func immutablePackageDir(name string, parts []string) bool {
 			return true
 		}
 	}
-	if flutterSDKPackages[name] && n >= 2 && parts[n-1] == name &&
-		(parts[n-2] == "packages" || n >= 4 && parts[n-4] == "bin" && parts[n-3] == "cache" && parts[n-2] == "pkg") {
-		return true
+	return flutterSDKPackageDir(name, parts)
+}
+
+// flutterSDKPackageDir reports whether the package directory (path segments) is the Flutter SDK's own copy of package name.
+func flutterSDKPackageDir(name string, parts []string) bool {
+	n := len(parts)
+	return flutterSDKPackages[name] && n >= 2 && parts[n-1] == name &&
+		(parts[n-2] == "packages" || n >= 4 && parts[n-4] == "bin" && parts[n-3] == "cache" && parts[n-2] == "pkg")
+}
+
+// frameworkPackages are the Flutter SDK packages a widget test runs on. Their transitive audit would always fail: the framework
+// itself defines rootBundle/AssetBundle and uses dart:io. Their reads are of the app's declared assets, fonts and goldens, which
+// the layer covers elsewhere: a changed asset or other non-Dart file refuses narrowing (Guard), a declared asset is a
+// <flutter-assets> edge that keeps the tests reaching it (Tainted), and repository code naming rootBundle, AssetBundle or a
+// golden comparator is caught by flutterAssetIdents. flutter_driver, integration_test and flutter_goldens stay audited.
+var frameworkPackages = map[string]bool{
+	"flutter": true, "flutter_test": true, "flutter_localizations": true, "flutter_web_plugins": true, "sky_engine": true,
+}
+
+// FrameworkPackage reports whether package name resolves to the Flutter SDK's own copy of a framework package (not a path or
+// pub cache package that merely uses the name), or to the pub.dev copy of an SDK-pinned package in the exact version the
+// SDK resolves.
+func (pc *PackageConfig) FrameworkPackage(name string) bool {
+	if pc == nil || !frameworkPackages[name] && !sdkPinnedPackages[name] {
+		return false
+	}
+	e := pc.byName[name]
+	if e == nil {
+		return false
+	}
+	dir := e.rootDir
+	if ev, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = ev
+	}
+	if frameworkPackages[name] {
+		return flutterSDKPackageDir(name, strings.Split(strings.Trim(filepath.ToSlash(dir), "/"), "/"))
+	}
+	// An SDK-pinned package: the pub.dev copy of exactly the version the Flutter SDK resolves.
+	want := pc.sdkPins[name]
+	parts := strings.Split(strings.Trim(filepath.ToSlash(dir), "/"), "/")
+	n := len(parts)
+	return want != "" && n >= 3 && parts[n-3] == "hosted" && (parts[n-2] == "pub.dev" || parts[n-2] == "pub.dartlang.org") &&
+		parts[n-1] == name+"-"+want
+}
+
+// flutterSDKPins returns the exact versions the Flutter SDK resolves for sdkPinnedPackages, read from the SDK's own lockfile
+// (<sdk>/pubspec.lock, a pub workspace since Flutter 3.29) or, for older SDKs, from the exact pins in
+// <sdk>/packages/flutter_test/pubspec.yaml. Only a hosted pub.dev entry counts. Nil when flutter_test is not the SDK's copy.
+func flutterSDKPins(pc *PackageConfig) map[string]string {
+	if !pc.FrameworkPackage("flutter_test") {
+		return nil
+	}
+	ftDir := pc.byName["flutter_test"].rootDir
+	if ev, err := filepath.EvalSymlinks(ftDir); err == nil {
+		ftDir = ev
+	}
+	pins := map[string]string{}
+	if b, err := os.ReadFile(filepath.Join(ftDir, "..", "..", "pubspec.lock")); err == nil {
+		var name, version, source, url string
+		flush := func() {
+			if sdkPinnedPackages[name] && source == "hosted" && (url == "https://pub.dev" || url == "https://pub.dartlang.org") {
+				pins[name] = version
+			}
+			name, version, source, url = "", "", "", ""
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+			trimmed := strings.TrimSpace(line)
+			indent := len(line) - len(strings.TrimLeft(line, " "))
+			key, val, _ := strings.Cut(trimmed, ":")
+			val = strings.Trim(strings.TrimSpace(val), `"'`)
+			switch {
+			case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+			case indent == 0:
+				flush()
+			case indent == 2:
+				flush()
+				name = key
+			case indent == 4 && key == "version":
+				version = val
+			case indent == 4 && key == "source":
+				source = val
+			case indent == 6 && key == "url":
+				url = val
+			}
+		}
+		flush()
+	}
+	if len(pins) > 0 {
+		return pins
+	}
+	b, err := os.ReadFile(filepath.Join(ftDir, "pubspec.yaml"))
+	if err != nil {
+		return nil
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "   ") {
+			continue
+		}
+		key, val, ok := strings.Cut(strings.TrimSpace(line), ":")
+		val, _, _ = strings.Cut(val, "#")
+		val = strings.Trim(strings.TrimSpace(val), `"'`)
+		if ok && sdkPinnedPackages[key] && exactVersion.MatchString(val) {
+			pins[key] = val
+		}
+	}
+	return pins
+}
+
+var exactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$`)
+
+// benignExternalFiles are single files of pub.dev packages (package name -> paths under the package root) that import dart:io
+// or dart:isolate only to construct values, never to read a file or run a process. mockito's platform dummies build a
+// ProcessResult and an Isolate as default stub results; mockito.dart reaches the file through a conditional import, so without
+// the exemption every test using mockito is incomplete. The rest of the package is audited as usual.
+var benignExternalFiles = map[string][]string{
+	"mockito": {"lib/src/platform_dummies_vm.dart"},
+}
+
+// BenignExternalFile reports whether abs is one of benignExternalFiles in a package that package_config.json resolves to a
+// pub.dev cache entry (hosted/pub.dev/<name>-<version>).
+func (pc *PackageConfig) BenignExternalFile(abs string) bool {
+	if pc == nil {
+		return false
+	}
+	abs = filepath.Clean(abs)
+	for name, rels := range benignExternalFiles {
+		e := pc.byName[name]
+		if e == nil {
+			continue
+		}
+		parts := strings.Split(strings.Trim(filepath.ToSlash(e.rootDir), "/"), "/")
+		n := len(parts)
+		if n < 3 || parts[n-3] != "hosted" || parts[n-2] != "pub.dev" && parts[n-2] != "pub.dartlang.org" ||
+			!strings.HasPrefix(parts[n-1], name+"-") {
+			continue
+		}
+		for _, rel := range rels {
+			if abs == filepath.Join(e.rootDir, filepath.FromSlash(rel)) {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// sdkPinnedPackages are pub.dev packages flutter_test itself depends on, exempt from the transitive audit only in the exact
+// version the Flutter SDK resolves (see FrameworkPackage). leak_tracker imports dart:io for the process RSS and dart:isolate
+// for VM-service heap queries; it reads no repository file. Flutter's recommended test/flutter_test_config.dart imports
+// leak_tracker_flutter_testing, so without the exemption every record of such a repository is incomplete.
+var sdkPinnedPackages = map[string]bool{
+	"leak_tracker": true, "leak_tracker_flutter_testing": true, "leak_tracker_testing": true,
 }
 
 // Limits of dirDigest: a path dependency larger than this is refused rather than hashed on every selection.

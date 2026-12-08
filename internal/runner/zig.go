@@ -16,7 +16,7 @@ import (
 //     also runs `zig build test`: bgraph does not know whether that step runs them, so such a file may run twice.
 //
 // [runner_args] go after the step or the file (`zig build test <args>`, `zig test <file> <args>`), [runner_env] into Env.
-func zigCommands(tests []model.SelectedTest, _ Options) []Command {
+func zigCommands(tests []model.SelectedTest, opt Options) []Command {
 	type groupKey struct{ dir, setup string }
 	type group struct {
 		whole       bool
@@ -57,12 +57,14 @@ func zigCommands(tests []model.SelectedTest, _ Options) []Command {
 			g.whole = true
 		}
 	}
-	slices.SortFunc(keys, func(a, b groupKey) int {
-		if a.dir != b.dir {
-			return strings.Compare(a.dir, b.dir)
-		}
-		return strings.Compare(a.setup, b.setup)
-	})
+	if !opt.failFast() {
+		slices.SortFunc(keys, func(a, b groupKey) int {
+			if a.dir != b.dir {
+				return strings.Compare(a.dir, b.dir)
+			}
+			return strings.Compare(a.setup, b.setup)
+		})
+	}
 	var cmds []Command
 	for _, k := range keys {
 		g := groups[k]
@@ -92,7 +94,7 @@ func zigCommands(tests []model.SelectedTest, _ Options) []Command {
 		for _, s := range steps {
 			cmds = append(cmds, cmd(zig.RunnerZigBuild, "", "zig", "build", s))
 		}
-		for _, f := range dedupe(g.testFiles) {
+		for _, f := range dedupeOrder(g.testFiles, opt.failFast()) {
 			cmds = append(cmds, cmd(zig.RunnerZigTest, "", "zig", "test", f))
 		}
 	}

@@ -31,10 +31,13 @@ type gbuild struct {
 	incDirs  []string
 	// libIncluded are the included builds not declared only as plugin builds (pluginManagement { includeBuild(..) }): they take
 	// part in dependency substitution, by coordinates, with each other and with this build.
-	libIncluded []*gbuild
-	libDirs     map[string]bool
-	rootName    string
-	dynamic     []string
+	libIncluded        []*gbuild
+	libDirs            map[string]bool
+	rootName           string
+	dynamic            []string
+	catalogFiles       map[string]string
+	defaultCatalogName string
+	catalogDynamic     []string
 }
 
 // gradleModel is the Gradle part of one tree.
@@ -137,12 +140,25 @@ func loadGradle(t tree.Tree) *gradleModel {
 					for k, v := range sub.renames {
 						si.renames[k] = v
 					}
+					for k, v := range sub.catalogFiles {
+						if si.catalogFiles == nil {
+							si.catalogFiles = map[string]string{}
+						}
+						si.catalogFiles[k] = v
+					}
+					if sub.defaultCatalogName != "" {
+						si.defaultCatalogName = sub.defaultCatalogName
+					}
+					si.catalogDynamic = append(si.catalogDynamic, sub.catalogDynamic...)
 					b.dynamic = append(b.dynamic, sub.dynamic...)
 					nextQ = append(nextQ, sub.applied...)
 				}
 			}
 			queue = nextQ
 		}
+		b.catalogFiles = si.catalogFiles
+		b.defaultCatalogName = si.defaultCatalogName
+		b.catalogDynamic = si.catalogDynamic
 		m.buildProjects(b, si)
 	}
 	// Single-project builds: a build script outside every project of the builds above.

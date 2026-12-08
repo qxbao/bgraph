@@ -1,0 +1,98 @@
+L2 with pnpm-lock.yaml 9.0 + pnpm v10 onlyBuiltDependencies allowlist narrows non-built package bumps to importers only.
+-- base/bgraph.toml --
+[lockfile]
+level = "L2"
+-- base/package.json --
+{"name":"root","private":true,"devDependencies":{"vitest":"^1.0.0"}}
+-- base/pnpm-workspace.yaml --
+packages:
+  - "packages/*"
+onlyBuiltDependencies:
+  - esbuild
+-- base/packages/a/package.json --
+{"name":"a","dependencies":{"lodash":"^4.17.21"}}
+-- base/packages/a/src/a.ts --
+import _ from 'lodash'
+export const a = _.identity(1)
+-- base/packages/a/test/a.test.ts --
+import { a } from '../src/a'
+void a
+-- base/packages/a/test/plain.test.ts --
+export {}
+-- base/packages/b/package.json --
+{"name":"b","dependencies":{"ms":"^2.0.0"}}
+-- base/packages/b/test/b.test.ts --
+import ms from 'ms'
+void ms
+-- base/pnpm-lock.yaml --
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    devDependencies:
+      vitest:
+        specifier: ^1.0.0
+        version: 1.0.0
+  packages/a:
+    dependencies:
+      lodash:
+        specifier: ^4.17.21
+        version: 4.17.21
+  packages/b:
+    dependencies:
+      ms:
+        specifier: ^2.0.0
+        version: 2.1.3
+
+packages:
+  lodash@4.17.21:
+    resolution: {integrity: sha512-l1}
+  ms@2.1.3:
+    resolution: {integrity: sha512-m1}
+  vitest@1.0.0:
+    resolution: {integrity: sha512-v1}
+    hasBin: true
+
+snapshots:
+  lodash@4.17.21: {}
+  ms@2.1.3: {}
+  vitest@1.0.0: {}
+-- head/pnpm-lock.yaml --
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    devDependencies:
+      vitest:
+        specifier: ^1.0.0
+        version: 1.0.0
+  packages/a:
+    dependencies:
+      lodash:
+        specifier: ^4.17.21
+        version: 4.17.22
+  packages/b:
+    dependencies:
+      ms:
+        specifier: ^2.0.0
+        version: 2.1.3
+
+packages:
+  lodash@4.17.22:
+    resolution: {integrity: sha512-l2}
+  ms@2.1.3:
+    resolution: {integrity: sha512-m1}
+  vitest@1.0.0:
+    resolution: {integrity: sha512-v1}
+    hasBin: true
+
+snapshots:
+  lodash@4.17.22: {}
+  ms@2.1.3: {}
+  vitest@1.0.0: {}
+-- want --
+notfull
+widen lock_changed
+select packages/a/test/a.test.ts
+noselect packages/a/test/plain.test.ts
+noselect packages/b/test/b.test.ts

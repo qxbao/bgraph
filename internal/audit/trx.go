@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -29,6 +30,8 @@ type trxRun struct {
 			Aborted             int `xml:"aborted,attr"`
 			Disconnected        int `xml:"disconnected,attr"`
 			PassedButRunAborted int `xml:"passedButRunAborted,attr"`
+			NotExecuted         int `xml:"notExecuted,attr"`
+			Inconclusive        int `xml:"inconclusive,attr"`
 		} `xml:"Counters"`
 		RunInfos []struct {
 			Outcome string `xml:"outcome,attr"`
@@ -41,6 +44,7 @@ type trxUnitResult struct {
 	TestID   string          `xml:"testId,attr"`
 	TestName string          `xml:"testName,attr"`
 	Outcome  string          `xml:"outcome,attr"`
+	Duration string          `xml:"duration,attr"`
 	Output   trxOutput       `xml:"Output"`
 	Inner    []trxUnitResult `xml:"InnerResults>UnitTestResult"`
 }
@@ -106,9 +110,6 @@ func parseTRX(data []byte) (Result, error) {
 			}
 		}
 		r.Total++
-		if !trxFailedOutcome(ur.Outcome) {
-			return
-		}
 		def := defs[ur.TestID]
 		caseName := firstNonEmpty(ur.TestName, def.method)
 		full := caseName
@@ -117,18 +118,67 @@ func parseTRX(data []byte) (Result, error) {
 		} else if full == "" {
 			full = firstNonEmpty(def.className, "(unknown test)")
 		}
+		dur := parseTRXDuration(ur.Duration)
+		cands := nonEmpty(def.className, caseName)
+		outcome := strings.TrimSpace(ur.Outcome)
+		if !trxFailedOutcome(ur.Outcome) {
+			if strings.EqualFold(outcome, "Passed") {
+				r.Cases = append(r.Cases, TestCase{
+					Test:        full,
+					Outcome:     OutcomePass,
+					DurationSec: dur,
+					Candidates:  cands,
+					Classname:   def.className,
+					Case:        caseName,
+					Storage:     def.storage,
+				})
+				var durMs int64
+				if dur > 0 {
+					durMs = int64(dur*1000 + 0.5)
+				}
+				r.Passed = append(r.Passed, PassedCase{
+					Test:       full,
+					Candidates: cands,
+					Classname:  def.className,
+					Case:       caseName,
+					Storage:    def.storage,
+					DurationMs: durMs,
+				})
+			} else {
+				// NotExecuted, Skipped, Inconclusive, Pending, empty, or non-Passed Completed
+				r.Skipped = append(r.Skipped, Failure{
+					Test:       full,
+					Message:    clip(outcome),
+					Candidates: cands,
+					Classname:  def.className,
+					Case:       caseName,
+					Storage:    def.storage,
+				})
+			}
+			return
+		}
+		r.Cases = append(r.Cases, TestCase{
+			Test:        full,
+			Outcome:     OutcomeFail,
+			DurationSec: dur,
+			Candidates:  cands,
+			Classname:   def.className,
+			Case:        caseName,
+			Storage:     def.storage,
+		})
 		key := [3]string{def.storage, def.className, full}
 		if seen[key] {
 			return
 		}
 		seen[key] = true
 		r.Failures = append(r.Failures, Failure{
-			Test:       full,
-			Message:    clip(ur.Output.ErrorInfo.Message),
-			Candidates: nonEmpty(def.className, caseName),
-			Classname:  def.className,
-			Case:       caseName,
-			Storage:    def.storage,
+			Test:        full,
+			Message:     clip(ur.Output.ErrorInfo.Message),
+			Candidates:  cands,
+			Classname:   def.className,
+			Case:        caseName,
+			Storage:     def.storage,
+			DurationSec: dur,
 		})
 	}
 	for _, ur := range run.Results {
@@ -149,6 +199,14 @@ func parseTRX(data []byte) (Result, error) {
 		r.Failures = append(r.Failures, Failure{
 			Test:    "(test run aborted)",
 			Message: clip(why),
+			Storage: soleStorage,
+		})
+	}
+	// If ResultSummary counters report NotExecuted/Inconclusive tests without individual skipped UnitTestResults, record a skipped entry.
+	if c := run.Summary.Counters; (c.NotExecuted > 0 || c.Inconclusive > 0) && len(r.Skipped) == 0 {
+		r.Skipped = append(r.Skipped, Failure{
+			Test:    "(skipped tests in run summary)",
+			Message: fmt.Sprintf("notExecuted=%d inconclusive=%d", c.NotExecuted, c.Inconclusive),
 			Storage: soleStorage,
 		})
 	}
@@ -223,4 +281,23 @@ func trxRunFailure(run *trxRun) string {
 		return "test run outcome: " + sumOutcome
 	}
 	return ""
+}
+
+// parseTRXDuration parses VSTest "HH:MM:SS.fffffff" timestamps into seconds.
+func parseTRXDuration(raw string) float64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) != 3 {
+		return parseSeconds(s)
+	}
+	hh, err1 := strconv.ParseFloat(parts[0], 64)
+	mm, err2 := strconv.ParseFloat(parts[1], 64)
+	ss, err3 := strconv.ParseFloat(parts[2], 64)
+	if err1 != nil || err2 != nil || err3 != nil || hh < 0 || mm < 0 || ss < 0 {
+		return 0
+	}
+	return hh*3600 + mm*60 + ss
 }

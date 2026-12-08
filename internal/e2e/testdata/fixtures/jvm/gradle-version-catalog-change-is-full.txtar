@@ -1,6 +1,7 @@
-gradle/libs.versions.toml is read by the whole build: full.
+gradle/libs.versions.toml fails closed to full when a build script accesses versionCatalogs dynamically (versionCatalogs.named).
 -- base/core/build.gradle --
 plugins { id 'java' }
+def cat = extensions.getByType(VersionCatalogsExtension).named("libs")
 
 -- base/core/src/main/java/core.java --
 class core {}

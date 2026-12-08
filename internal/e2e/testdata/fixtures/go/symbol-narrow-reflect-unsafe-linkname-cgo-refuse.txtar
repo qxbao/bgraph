@@ -1,0 +1,82 @@
+Downstream packages using reflect, unsafe, or //go:linkname are kept fail-closed while a clean sibling calling only HelperB is skipped.
+-- base/go.mod --
+module example.com/m
+
+go 1.25
+-- base/pkg/util/util.go --
+package util
+
+func HelperA() int {
+	return 10
+}
+
+func HelperB() int {
+	return 20
+}
+-- base/pkg/util/util_test.go --
+package util
+
+import "testing"
+
+func TestUtil(t *testing.T) {}
+-- base/pkg/refl/r.go --
+package refl
+
+import (
+	"reflect"
+	"example.com/m/pkg/util"
+)
+
+func UseRefl() int {
+	_ = reflect.TypeOf(0)
+	return util.HelperB()
+}
+-- base/pkg/refl/r_test.go --
+package refl
+
+import "testing"
+
+func TestRefl(t *testing.T) {}
+-- base/pkg/link/l.go --
+package link
+
+import _ "example.com/m/pkg/util"
+
+//go:linkname linked example.com/m/pkg/util.HelperA
+func linked() int
+
+func UseLink() int { return linked() }
+-- base/pkg/link/l_test.go --
+package link
+
+import "testing"
+
+func TestLink(t *testing.T) {}
+-- base/pkg/clean/c.go --
+package clean
+
+import "example.com/m/pkg/util"
+
+func UseClean() int { return util.HelperB() }
+-- base/pkg/clean/c_test.go --
+package clean
+
+import "testing"
+
+func TestClean(t *testing.T) {}
+-- head/pkg/util/util.go --
+package util
+
+func HelperA() int {
+	return 11
+}
+
+func HelperB() int {
+	return 20
+}
+-- want --
+precise go:pkg/util
+precise go:pkg/refl
+precise go:pkg/link
+noselect go:pkg/clean
+scope graph

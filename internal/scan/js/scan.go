@@ -112,6 +112,19 @@ type scanner struct {
 	genEnd  int
 
 	arrCap int32
+
+	// Pure-barrel and static import binding extraction (barrel.go).
+	barrelOK       bool
+	inBarrelExport bool
+	hasTripleSlash bool
+	recStr         bool
+	clauseActive   bool
+	clauseKind     uint8
+	clauseBad      bool
+	clauseToks     []clauseTok
+	reExports      []model.JSReExport
+	bindings       []model.JSImportBinding
+	lastWord       []byte
 }
 
 func uncertain(code, detail string) model.ScanResult {
@@ -157,7 +170,7 @@ func Scan(path string, src []byte) model.ScanResult {
 	if !utf8.Valid(src) {
 		return uncertain("invalid_utf8", "source is not valid UTF-8")
 	}
-	s := &scanner{src: src, line: 1, rx: true, genEnd: -1}
+	s := &scanner{src: src, line: 1, rx: true, genEnd: -1, barrelOK: true}
 	s.jsx = jsxExt(path)
 	i := 0
 	if bytes.HasPrefix(src, []byte{0xEF, 0xBB, 0xBF}) {
@@ -185,7 +198,7 @@ func Scan(path string, src []byte) model.ScanResult {
 			out = append(out, r)
 		}
 	}
-	return model.ScanResult{Imports: out, Uncertain: s.reason != "", UncertainReason: s.reason}
+	return model.ScanResult{Imports: out, Uncertain: s.reason != "", UncertainReason: s.reason, JS: s.finalizeJS(out)}
 }
 
 // fail: fatal error, stop scanning.
@@ -224,6 +237,7 @@ func (s *scanner) tok(c, ch, w uint8, dot bool) {
 	if s.watch {
 		s.slow(c, ch, w)
 	}
+	s.trackBarrel(c, ch, w, dot)
 	if n := len(s.stack); n > 0 {
 		if cp := s.stack[n-1].cap; cp != 0 {
 			s.feed(cp, c, ch, w)
@@ -247,6 +261,7 @@ func (s *scanner) tokLit(c uint8, val, tail string, hasSub bool, ln int, ok bool
 	if s.watch {
 		s.slow(c, 0, 0)
 	}
+	s.trackBarrel(c, 0, 0, false)
 	if cp := s.topCap(); cp != 0 {
 		s.feedLit(cp, val, tail, hasSub, ln, ok)
 	}
@@ -308,7 +323,9 @@ func (s *scanner) slow(c, ch, w uint8) {
 		}
 		if !allowed {
 			s.stmt = 0
+			s.resetClause()
 		} else {
+			s.recordClauseTok(c, ch)
 			if c == tWord && w == wType && s.stN == 0 {
 				s.stType = true
 			}
@@ -455,9 +472,18 @@ func (s *scanner) afterWord(w uint8) {
 	switch w {
 	case wImport:
 		s.stmt, s.stN, s.stType = 1, 0, false
+		s.startClause(1)
+		s.barrelOK = false
+		s.inBarrelExport = false
 		s.watch = true
 	case wExport:
+		if s.clauseActive {
+			// A prior import/export statement never completed with `from '...'` (e.g. `export { a }\nexport { b } from './b'`).
+			s.barrelOK = false
+			s.inBarrelExport = false
+		}
 		s.stmt, s.stN, s.stType = 2, 0, false
+		s.startClause(2)
 		s.watch = true
 	case wRequire:
 		s.checkRequire()
@@ -566,7 +592,8 @@ func (s *scanner) word() {
 		}
 		j++
 	}
-	w := wordID(src[s.i:j])
+	s.lastWord = src[s.i:j]
+	w := wordID(s.lastWord)
 	s.i = j
 	dot := isDot(s.r(0))
 	s.tok(tWord, 0, w, dot)
@@ -896,6 +923,8 @@ func (s *scanner) tripleSlash(rest []byte) {
 				s.flag("bad_escape", "undecodable escape in reference path at line "+strconv.Itoa(s.line))
 			}
 			s.imports = append(s.imports, model.ImportRef{Spec: v, Kind: model.ImportTripleSlash, Line: s.line})
+			s.hasTripleSlash = true
+			s.barrelOK = false
 			return
 		}
 	}
@@ -997,7 +1026,9 @@ func (s *scanner) str(q byte) {
 	if !ok {
 		s.flag("bad_escape", "undecodable escape in module specifier at line "+strconv.Itoa(ln))
 	}
+	s.recStr = rec
 	s.tokLit(tStr, val, "", false, ln, ok)
+	s.recStr = false
 	if rec {
 		kind := model.ImportStatic
 		if s.stmt == 2 {
@@ -1007,6 +1038,7 @@ func (s *scanner) str(q byte) {
 			kind = model.ImportTypeOnly
 		}
 		s.imports = append(s.imports, model.ImportRef{Spec: val, Kind: kind, Line: ln})
+		s.finishClause(val, kind, ln, ok)
 		s.stmt = 0
 	}
 }

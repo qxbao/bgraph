@@ -57,12 +57,14 @@ func dartCommands(tests []model.SelectedTest, opt Options) []Command {
 			}
 		}
 	}
-	slices.SortFunc(keys, func(a, b pkgKey) int {
-		if a.dir != b.dir {
-			return strings.Compare(a.dir, b.dir)
-		}
-		return strings.Compare(a.setup, b.setup)
-	})
+	if !opt.failFast() {
+		slices.SortFunc(keys, func(a, b pkgKey) int {
+			if a.dir != b.dir {
+				return strings.Compare(a.dir, b.dir)
+			}
+			return strings.Compare(a.setup, b.setup)
+		})
+	}
 	var cmds []Command
 	for _, k := range keys {
 		g := groups[k]
@@ -78,7 +80,7 @@ func dartCommands(tests []model.SelectedTest, opt Options) []Command {
 			cmds = append(cmds, Command{Runner: g.runner, Project: k.dir, Argv: wholeArgv, Env: slices.Clone(env),
 				Note: "the test file set is not known file by file (or a file lies outside the package): running the whole package"})
 		case len(g.files) > 0:
-			argv := append(append(slices.Clone(prefix), dedupe(g.files)...), postDash...)
+			argv := append(append(slices.Clone(prefix), dedupeOrder(g.files, opt.failFast())...), postDash...)
 			c := Command{Runner: g.runner, Project: k.dir, Argv: argv, Env: slices.Clone(env)}
 			if len(strings.Join(argv, " ")) > maxArgs(opt) {
 				c.Argv, c.Note = wholeArgv, "the file list exceeds the command-line limit: running the whole package"
@@ -86,7 +88,7 @@ func dartCommands(tests []model.SelectedTest, opt Options) []Command {
 			cmds = append(cmds, c)
 		}
 		if len(g.integration) > 0 {
-			argv := append(append(append([]string{dart.RunnerFlutter, "test"}, preDash...), dedupe(g.integration)...), postDash...)
+			argv := append(append(append([]string{dart.RunnerFlutter, "test"}, preDash...), dedupeOrder(g.integration, opt.failFast())...), postDash...)
 			c := Command{Runner: dart.RunnerFlutter, Project: k.dir, Argv: argv, Env: slices.Clone(env), Note: integrationNote}
 			if len(strings.Join(argv, " ")) > maxArgs(opt) {
 				c.Argv = append(append(append([]string{dart.RunnerFlutter, "test"}, preDash...), "integration_test"), postDash...)

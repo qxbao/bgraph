@@ -44,11 +44,12 @@ there). Review narrowing entries like code, and re-check them when what they des
 | [`[[config]]`](#config) | narrowing | Node | runner-config keys computed in code |
 | [`[[dynamic]]`](#dynamic) | narrowing | Python, Ruby | what dynamic imports of a file can load |
 | [`[[ruby_autoload]]`](#ruby_autoload) | narrowing | Ruby | which lazy autoload targets can follow constant references |
-| [`[dynamic_layer]`](#dynamic_layer) | narrowing | Python, Node, JVM, .NET, Ruby, PHP, Go, Rust | enable the record-based dynamic layer |
-| [`[lockfile]`](#lockfile) | narrowing at `L2` | Node, Rust, Python | lockfile comparison level |
+| [`[dynamic_layer]`](#dynamic_layer) | narrowing | Python, Node, JVM, .NET, Ruby, PHP, Go, Rust, Dart, Elixir | enable the record-based dynamic layer |
+| [`[lockfile]`](#lockfile) | narrowing at `L2` | Node, Rust, Python, Ruby, .NET, Elixir | lockfile comparison level (`L0`, `L1`, `L2`) |
+| [`[precision]`](#precision) | narrowing | all ecosystems (barrels: Node) | opt-in static semantic no-op filter and JS/TS barrel narrowing |
 | [`[index]`](#index) | narrowing | all ecosystems | files bgraph must not analyze (vendored third-party trees) |
-| [`[runner_args]`, `[runner_env]`](#runner_args-and-runner_env) | – | dynamic layer | arguments and environment your test command adds to a runner |
-| [`[options]`](#options) | – (`nested_global_inputs = "subtree"`: narrowing) | selector | thresholds, scope of nested global inputs |
+| [`[runner_args]`, `[runner_env]`, `[runner_launcher]`](#runner_args-runner_env-and-runner_launcher) | – | `bgraph command`, MCP `test_commands`, dynamic layer | arguments, environment variables and Python launcher (`uv` / `poetry`) per runner or project |
+| [`[options]`](#options) | – (`nested_global_inputs = "subtree"`: narrowing) | selector, runner | thresholds, ordering, coverage stripping, Rust runner, Python launcher, nested global scope |
 
 ## `[[rule]]`
 
@@ -235,15 +236,15 @@ reason = "The service classes load lazily and all callers name them as ordinary 
 ## `[dynamic_layer]`
 
 Enables the [dynamic layer](dynamic-layer.md): recorded test dependencies narrow widened selections (and, for JVM, .NET,
-Ruby, PHP, Go, Rust and Dart/Flutter, precise ones: see [9](dynamic-layer.md#9-jvm-and-net-per-test-class-narrowing),
+Ruby, PHP, Go, Rust, Dart/Flutter and Elixir, precise ones: see [9](dynamic-layer.md#9-jvm-and-net-per-test-class-narrowing),
 [10](dynamic-layer.md#10-ruby-per-method-narrowing), [11](dynamic-layer.md#11-php-per-test-file-narrowing),
-[12](dynamic-layer.md#12-go-per-test-function-narrowing), [13](dynamic-layer.md#13-rust-per-test-function-narrowing) and
-[14](dynamic-layer.md#14-dart-and-flutter-per-test-file-narrowing)). Off by default. It
+[12](dynamic-layer.md#12-go-per-test-function-narrowing), [13](dynamic-layer.md#13-rust-per-test-function-narrowing),
+[14](dynamic-layer.md#14-dart-and-flutter-per-test-file-narrowing) and [15](dynamic-layer.md#15-elixir-per-test-file-narrowing)). Off by default. It
 is a table of its own (not `[dynamic]`) because `[[dynamic]]` is the array of dynamic-import declarations.
 
 | Key | Default | Value |
 |---|---|---|
-| `ecosystems` | `[]` (off) | ecosystems to narrow: `"python"`, `"node"`, `"jvm"`, `"dotnet"`, `"ruby"`, `"php"`, `"go"`, `"rust"`, `"dart"` |
+| `ecosystems` | `[]` (off) | ecosystems to narrow: `"python"`, `"node"`, `"jvm"`, `"dotnet"`, `"ruby"`, `"php"`, `"go"`, `"rust"`, `"dart"`, `"elixir"` |
 | `python` | `"python"` on PATH | interpreter for `bgraph record` and the Python environment fingerprint; a path with a separator is relative to the repository root |
 | `node` | `"node"` on PATH | node executable for `bgraph record` and the Node fingerprint (same rules) |
 | `ruby` | `"ruby"` on PATH | Ruby executable for `bgraph record`, the Ruby fingerprint and the parse check of changed files (same rules); its directory is put first on `PATH` for the recorded test processes |
@@ -252,9 +253,10 @@ is a table of its own (not `[dynamic]`) because `[[dynamic]]` is the array of dy
 | `cargo` | `"cargo"` on PATH | cargo command for `bgraph record` and the Rust fingerprint (same rules; recording also needs `llvm-profdata` and `llvm-cov` via `rustup component add llvm-tools-preview`) |
 | `dart` | `"dart"` on PATH | Dart executable for `bgraph record --eco dart`, the Dart fingerprint and `dart analyze` compile validation (same rules) |
 | `flutter` | `"flutter"` on PATH | Flutter executable for `bgraph record --eco dart` and the environment fingerprint of Flutter packages (same rules) |
+| `elixir` | `"elixir"` on PATH | Elixir executable for `bgraph record --eco elixir`, the Elixir/OTP fingerprint and `Code.string_to_quoted/2` AST verification (same rules; its sibling `mix` is preferred first) |
 | `trust_native_env` | `false` | native extension modules of the environment do not make a record incomplete; their versions are in the fingerprint. Records made under the other setting are not used. |
 
-The CLI overrides these with `--dynamic` / `--dynamic=false`, `--python`, `--node`, `--ruby`, `--php`, `--go`, `--cargo`, `--dart`, `--flutter` and `--trust-native-env`.
+The CLI overrides these with `--dynamic` / `--dynamic=false`, `--python`, `--node`, `--ruby`, `--php`, `--go`, `--cargo`, `--dart`, `--flutter`, `--elixir` and `--trust-native-env`.
 
 ```toml
 [dynamic_layer]
@@ -270,12 +272,33 @@ python = ".venv/bin/python"
 
 See [Lockfiles](lockfiles.md) for what each level does and which formats support it. `L2` is narrowing.
 
+## `[precision]`
+
+Optional static-analysis precision settings (all off by default):
+
+| Key | Default | Value |
+|---|---|---|
+| `semantic_noop` | `false` | `true` or `false`: enable the pure-Go fail-closed semantic no-op diff filter (also `--skip-noop` on CLI), skipping modified source/test files proven to have only non-directive comment or formatting changes while guarding `ReadAsData` fixtures/embeds, Rust `build.rs`, Go `go/parser` self-readers, Python `inspect.getcomments`/`getsource` and JS `Function.prototype.toString()` |
+| `ignore_line_shifts` | `false` | `true` or `false`: allow `semantic_noop` to skip comment/formatting-only edits even when token line numbers shift (retaining ASI newline rules and line locks on line-scoped `[[dynamic]]` files) |
+| `barrel_narrowing` | `false` | `true` or `false`: let JS/TS pure named re-export barrels narrow runtime named imports directly to leaf modules even when `package.json` does not set `"sideEffects": false` (`import type` / `export type` and `"sideEffects": false` packages narrow automatically without this flag) |
+
+```toml
+[precision]
+semantic_noop = true
+# ignore_line_shifts = false
+# barrel_narrowing = false
+```
+
 ## `[options]`
 
 | Key | Default | Value |
 |---|---|---|
 | `max_changed` | `5000` | above this many changed files, run the full suite (`diff_too_large`); must be at least 1 |
 | `nested_global_inputs` | `"full"` | `"full"` or `"subtree"`: how far a file of the [global widening table](architecture.md#global-inputs-and-harmless-files) below the repository root widens (below) |
+| `order` | `"alpha"` | `"alpha"` (alphabetical) or `"fail-fast"` (`previously_failed` + edited tests → 1-hop `RTP_add` diversity → transitive `MinDist <= 10` → widened, dropping zero tests); overridden by `--order` / `order` |
+| `strip_coverage` | `false` | `true` or `false`: when `true`, narrowed (non-`full`) `bgraph command` plans disable repo-wide coverage gates (`--no-cov` on `pytest`, `--coverage=false` on `vitest`/`jest`/`bun`, `-cover*` stripped on `go`) while `full` plans keep enforcing coverage |
+| `rust_runner` | `""` (`"cargo"`) | `"auto"`, `"cargo"` or `"nextest"`: emit `cargo nextest run` for Rust `lib`/`bin`/`test`/`bench`/`example` targets (`"auto"` detects `.config/nextest.toml`) while always keeping `cargo test --doc` for doc-tests; overridden by `--rust-runner` |
+| `python_launcher` | `""` (`"python"`) | `"python"`, `"uv"` or `"poetry"`: default launcher prefix (`uv run` / `poetry run`) for Python `pytest`, `unittest` and `django` commands (overridable per runner or project in `[runner_launcher]`) |
 
 ### `nested_global_inputs`
 
@@ -326,13 +349,15 @@ exclude = ["third_party/freeswitch/**", "third_party/fusionpbx/**"]
 reason = "vendored upstream trees; their suites run upstream and no test here goes through them"
 ```
 
-## `[runner_args]` and `[runner_env]`
+## `[runner_args]`, `[runner_env]` and `[runner_launcher]`
 
 What your test command adds to a runner beyond the command bgraph composes: build tags, markers, profiles, environment
-variables. Keys are a runner name (`go`, `pytest`, `jest`, `vitest`, `mocha`, `node-test`, `rspec`, `minitest`,
-`phpunit`, `pest`, `maven`, `gradle`, `dotnet`…) or `"<runner>@<project directory>"` for one project of a monorepo (the
-directory of the unit's project, repo-relative; it wins over the plain runner key). Values are arrays of arguments, or of
-`KEY=VALUE` for `[runner_env]`.
+variables, or virtual-environment launchers. Keys are a runner name (`vitest`, `jest`, `playwright`, `bun`, `mocha`, `ava`,
+`node-test`, `pytest`, `unittest`, `django`, `cargo`, `maven`, `gradle`, `sbt`, `mill`, `dotnet`, `go`, `phpunit`, `pest`,
+`rspec`, `rails`, `minitest`, `rake`, `cucumber`, `swift`, `ctest`, `meson`, `dart`, `flutter`, `zig-build`, `zig-test`,
+`mix`…) or `"<runner>@<project directory>"` for one project of a monorepo (the
+directory of the unit's project, repo-relative; it wins over the plain runner key). Values are arrays of arguments for
+`[runner_args]`, arrays of `KEY=VALUE` for `[runner_env]`, or `"python"` / `"uv"` / `"poetry"` for `[runner_launcher]`.
 
 ```toml
 [runner_args]
@@ -341,6 +366,10 @@ go = ["-tags=integration"]
 
 [runner_env]
 go = ["CGO_ENABLED=0"]
+
+[runner_launcher]
+"pytest@services/api" = "uv"
+"unittest@legacy" = "poetry"
 ```
 
 Library callers pass the same thing as `Options.RunnerArgs` / `Options.RunnerEnv`; an entry there replaces the

@@ -74,7 +74,7 @@ func ParseUv(dir string, data []byte) (*Graph, error) {
 		}
 		rev = rv
 	}
-	g := &Graph{Format: FormatUv, Version: fmt.Sprintf("%d.%d", ver, rev), Nodes: map[string]*Node{}, Projects: map[string]string{}}
+	g := &Graph{Format: FormatUv, Version: fmt.Sprintf("%d.%d", ver, rev), Nodes: map[string]*Node{}, Projects: map[string]string{}, ScriptsKnown: true}
 	extra := map[string]any{}
 	for k, v := range top {
 		switch k {
@@ -161,7 +161,19 @@ func ParseUv(dir string, data []byte) (*Graph, error) {
 		if _, dup := g.Nodes[p.id]; dup {
 			return nil, fmt.Errorf("lockfile uv.lock: duplicate package %s %s", p.name, p.version)
 		}
-		n := &Node{ID: p.id, Name: p.name, Package: p.name, Version: p.version, Ident: "uv " + uvIdent(p.raw), Deps: map[string]string{}, Scripts: true}
+		src, hasSrc := p.raw["source"].(map[string]any)
+		regURL, _ := src["registry"].(string)
+		isRegistry := hasSrc && len(src) == 1 && regURL != ""
+		n := &Node{
+			ID:      p.id,
+			Name:    p.name,
+			Package: p.name,
+			Version: p.version,
+			Ident:   "uv " + uvIdent(p.raw),
+			Deps:    map[string]string{},
+			Local:   !isRegistry,
+			Scripts: !isRegistry || !uvPureWheelOnly(p.raw),
+		}
 		if err := addEdges(n, "dep", p.raw["dependencies"]); err != nil {
 			return nil, err
 		}
@@ -180,7 +192,7 @@ func ParseUv(dir string, data []byte) (*Graph, error) {
 				}
 			}
 		}
-		if src, ok := p.raw["source"].(map[string]any); ok {
+		if hasSrc {
 			for _, k := range uvLocalKinds {
 				rel, ok := src[k].(string)
 				if !ok {
@@ -277,4 +289,35 @@ func uvArtifact(v any) any {
 		}
 	}
 	return out
+}
+
+// uvPureWheelOnly reports whether a uv.lock package entry publishes at least one wheel and
+// every recorded wheel is a platform-independent pure-Python wheel ("-none-any.whl").
+// Packages with no wheels (sdist-only, requiring setup.py/PEP 517 build) or native/platform
+// wheels return false so L2 fails closed.
+func uvPureWheelOnly(raw map[string]any) bool {
+	ws, ok := raw["wheels"].([]any)
+	if !ok || len(ws) == 0 {
+		return false
+	}
+	for _, item := range ws {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		target, _ := m["url"].(string)
+		if target == "" {
+			target, _ = m["filename"].(string)
+		}
+		if target == "" {
+			return false
+		}
+		if i := strings.IndexAny(target, "?#"); i >= 0 {
+			target = target[:i]
+		}
+		if !strings.HasSuffix(strings.ToLower(target), "-none-any.whl") {
+			return false
+		}
+	}
+	return true
 }

@@ -1,11 +1,13 @@
 package jvm
 
 import (
-	"bytes"
+	"context"
 	"path"
 	"strings"
 	"sync"
 
+	"github.com/qxbao/bgraph/internal/eco"
+	jvmscan "github.com/qxbao/bgraph/internal/scan/jvm"
 	"github.com/qxbao/bgraph/internal/tree"
 )
 
@@ -36,8 +38,24 @@ func testSource(rel string) bool {
 	return ls == "it" || strings.Contains(ls, "test")
 }
 
-// pathLiterals returns the string literals of source file p that may be paths (they hold '/' or '\'), cached by content key.
-func (e *Eco) pathLiterals(t tree.Tree, p string) []string {
+// batchPrefetcher is implemented by *scancache.Cache so JVM test literal prefetching
+// batches SQLite lookups into a single query when Analyze is called directly.
+type batchPrefetcher interface {
+	Prefetch(ctx context.Context, t tree.Tree, paths []string, workers int) error
+}
+
+// pathLiterals returns the string literals of source file p that may be paths (they hold '/' or '\').
+// When sc is provided and supports p (scancache caches Java/Kotlin test sources durably in SQLite),
+// results are read through sc; otherwise falls back to the in-memory e.lits cache.
+func (e *Eco) pathLiterals(t tree.Tree, sc eco.Scanner, p string) []string {
+	if sc != nil {
+		if res, err := sc.Scan(t, p); err == nil {
+			if res.JVM != nil {
+				return res.JVM.Strings
+			}
+			return nil
+		}
+	}
 	key := t.Key(p)
 	if key != "" {
 		key += path.Ext(p)
@@ -51,7 +69,7 @@ func (e *Eco) pathLiterals(t tree.Tree, p string) []string {
 	b, err := t.Read(p)
 	var v []string
 	if err == nil {
-		v = scanPathLiterals(b)
+		v = jvmscan.ExtractPathLiterals(b)
 	}
 	if key != "" {
 		e.mu.Lock()
@@ -64,27 +82,43 @@ func (e *Eco) pathLiterals(t tree.Tree, p string) []string {
 	return v
 }
 
-// prefetchLiterals computes pathLiterals for every test source under a unit directory in parallel (reading files dominates the
-// cost of the scan), so that the ownership pass only hits the cache.
-func (e *Eco) prefetchLiterals(t tree.Tree, units []*unit) {
+// prefetchLiterals computes pathLiterals for every Java/Kotlin test source under a unit directory in parallel,
+// delegating to sc's batched Prefetch when available so warm caches do zero disk reads.
+func (e *Eco) prefetchLiterals(ctx context.Context, t tree.Tree, sc eco.Scanner, units []*unit) {
 	dirs := map[string]bool{}
 	for _, u := range units {
 		dirs[u.dir] = true
 	}
 	var files []string
 	for _, f := range t.Files() {
-		// The first src/ segment decides the candidate unit directory; a miss here is only scanned later, on demand.
+		if !testSourceExts[path.Ext(f)] || skipFile(f) {
+			continue
+		}
+		// Match src/<test-set>/** as well as Mill's test/** and it/** under any unit directory.
 		d, rel := ".", f
-		if !strings.HasPrefix(f, "src/") {
-			i := strings.Index(f, "/src/")
-			if i < 0 {
+		switch {
+		case strings.HasPrefix(f, "src/"), strings.HasPrefix(f, "test/"), strings.HasPrefix(f, "it/"):
+		default:
+			if i := strings.Index(f, "/src/"); i >= 0 {
+				d, rel = f[:i], f[i+1:]
+			} else if i := strings.Index(f, "/test/"); i >= 0 {
+				d, rel = f[:i], f[i+1:]
+			} else if i := strings.Index(f, "/it/"); i >= 0 {
+				d, rel = f[:i], f[i+1:]
+			} else {
 				continue
 			}
-			d, rel = f[:i], f[i+1:]
 		}
-		if dirs[d] && testSourceExts[path.Ext(f)] && testSource(rel) && !skipFile(f) {
+		if dirs[d] && testSource(rel) {
 			files = append(files, f)
 		}
+	}
+	if len(files) == 0 {
+		return
+	}
+	if pf, ok := sc.(batchPrefetcher); ok {
+		_ = pf.Prefetch(ctx, t, files, 16)
+		return
 	}
 	const workers = 16
 	ch := make(chan string)
@@ -94,7 +128,7 @@ func (e *Eco) prefetchLiterals(t tree.Tree, units []*unit) {
 		go func() {
 			defer wg.Done()
 			for f := range ch {
-				e.pathLiterals(t, f)
+				e.pathLiterals(t, sc, f)
 			}
 		}()
 	}
@@ -105,56 +139,9 @@ func (e *Eco) prefetchLiterals(t tree.Tree, units []*unit) {
 	wg.Wait()
 }
 
-// scanPathLiterals lexes Java/Kotlin/Groovy/Scala source b (comments, "..." / '...' strings with escapes, """ text blocks) and
-// returns the literal contents that hold a path separator and no line break.
+// scanPathLiterals lexes Java/Kotlin/Groovy/Scala source b and returns path-like string literals.
 func scanPathLiterals(b []byte) []string {
-	if !bytes.ContainsAny(b, `"'`) {
-		return nil
-	}
-	var out []string
-	keep := func(s []byte) {
-		if len(s) > 1 && len(s) < 512 && bytes.ContainsAny(s, `/\`) && !bytes.ContainsAny(s, "\n\r") {
-			out = append(out, string(s))
-		}
-	}
-	n := len(b)
-	for i := 0; i < n; {
-		c := b[i]
-		switch {
-		case c == '/' && i+1 < n && b[i+1] == '/':
-			for i < n && b[i] != '\n' {
-				i++
-			}
-		case c == '/' && i+1 < n && b[i+1] == '*':
-			j := bytes.Index(b[i+2:], []byte("*/"))
-			if j < 0 {
-				return out
-			}
-			i += j + 4
-		case c == '"' && i+2 < n && b[i+1] == '"' && b[i+2] == '"':
-			j := bytes.Index(b[i+3:], []byte(`"""`))
-			if j < 0 {
-				return out
-			}
-			keep(b[i+3 : i+3+j])
-			i += j + 6
-		case c == '"' || c == '\'':
-			j := i + 1
-			for j < n && b[j] != c && b[j] != '\n' {
-				if b[j] == '\\' {
-					j++
-				}
-				j++
-			}
-			if j < n && b[j] == c {
-				keep(b[i+1 : j])
-			}
-			i = j + 1
-		default:
-			i++
-		}
-	}
-	return out
+	return jvmscan.ExtractPathLiterals(b)
 }
 
 // literalTarget resolves literal s against directory base: the repo-relative path it names, ok=false when it is absolute, a URL,

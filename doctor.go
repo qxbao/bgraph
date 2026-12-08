@@ -18,6 +18,7 @@ import (
 	"github.com/qxbao/bgraph/internal/dynamic"
 	"github.com/qxbao/bgraph/internal/dynamic/dartdyn"
 	"github.com/qxbao/bgraph/internal/dynamic/dotnetdyn"
+	"github.com/qxbao/bgraph/internal/dynamic/elixirdyn"
 	"github.com/qxbao/bgraph/internal/dynamic/godyn"
 	"github.com/qxbao/bgraph/internal/dynamic/jvmdyn"
 	"github.com/qxbao/bgraph/internal/dynamic/nodedyn"
@@ -172,7 +173,7 @@ func (ix *Index) Doctor(ctx context.Context) (DoctorReport, error) {
 	var wt tree.Tree
 	var wtChanges []gitx.ChangedFile
 	if !rep.Git.Unborn {
-		ch, snapWT, err := ix.repo.Snapshot(ctx, head)
+		ch, snapWT, err := ix.snapshotWorkingTree(ctx, head, nil)
 		if err != nil {
 			return rep, err
 		}
@@ -656,6 +657,23 @@ func (ix *Index) doctorDynamicEco(ctx context.Context, e string, rf *rules.File,
 			d.ProbeDetail += " (flutter: " + ferr.Error() + ")"
 		} else {
 			d.ProbeDetail += " | " + fp.Version
+		}
+	case elixirdyn.Eco:
+		exe, probe, err := ix.elixirProbe(pctx, rf)
+		if err != nil {
+			d.ProbeError = err.Error()
+		} else {
+			d.Executable = exe
+			d.ProbeOK = true
+			d.ProbeDetail = "Elixir " + probe.ElixirVersion
+			if probe.OTPVersion != "" {
+				d.ProbeDetail += " (OTP " + probe.OTPVersion + ")"
+			}
+			if probe.MixExe == "" {
+				d.RecordIssue = "mix executable not found (required for recording)"
+			} else {
+				d.RecordReady = true
+			}
 		}
 	}
 

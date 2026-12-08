@@ -1,0 +1,93 @@
+# bgraph selection & shadow audit: production GitLab CI template.
+#
+# Requires full git history (`GIT_DEPTH: 0`) so bgraph can diff against the merge-request target branch; a shallow clone
+# falls back safely to `scope: full`. Caches `$BGRAPH_CACHE_DIR` across pipelines for warm SQLite scan cache, commit
+# analysis snapshots, and LPT test-duration history.
+
+stages:
+  - test
+  - shadow
+
+variables:
+  GIT_DEPTH: "0"
+  BGRAPH_VERSION: "v0.2.7"
+  BGRAPH_CACHE_DIR: "$CI_PROJECT_DIR/.bgraph-cache"
+
+.install_bgraph: &install_bgraph
+  - |
+    set -euo pipefail
+    mkdir -p "$HOME/.local/bin" "$BGRAPH_CACHE_DIR"
+    export PATH="$HOME/.local/bin:$PATH"
+    if [ ! -x "$HOME/.local/bin/bgraph" ]; then
+      ARCH="$(uname -m)"
+      case "$ARCH" in
+        x86_64 | amd64) GOARCH="amd64" ;;
+        aarch64 | arm64) GOARCH="arm64" ;;
+        *) echo "unsupported architecture: $ARCH" >&2; exit 1 ;;
+      esac
+      VER="${BGRAPH_VERSION#v}"
+      URL="https://github.com/qxbao/bgraph/releases/download/${BGRAPH_VERSION}/bgraph_${VER}_linux_${GOARCH}.tar.gz"
+      curl -fsSL "$URL" | tar -xz -C "$HOME/.local/bin" bgraph
+      chmod +x "$HOME/.local/bin/bgraph"
+    fi
+
+# Enforcing mode: run affected tests across parallel LPT shards on merge requests, falling back to full suite on `full`.
+affected-tests:
+  stage: test
+  image: golang:1.24
+  parallel: 4
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  cache:
+    key: "bgraph-${CI_RUNNER_EXECUTABLE_ARCH}"
+    paths:
+      - .bgraph-cache/
+  before_script:
+    - *install_bgraph
+  script:
+    - |
+      set -euo pipefail
+      export PATH="$HOME/.local/bin:$PATH"
+      BASE="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+      SHARD="${CI_NODE_INDEX}/${CI_NODE_TOTAL}"
+      PLAN_JSON="$(mktemp)"
+      bgraph command --base "$BASE" --head HEAD --shard "$SHARD" --strip-coverage --json >"$PLAN_JSON"
+      SCOPE="$(sed -n 's/^  "scope": "\([^"]*\)".*/\1/p' "$PLAN_JSON" | head -n 1)"
+      echo "bgraph scope=$SCOPE shard=$SHARD (base $BASE)"
+      if [ "$SCOPE" = "full" ]; then
+        if [ "$CI_NODE_INDEX" = "1" ]; then
+          go test ./...
+        else
+          echo "scope is full: shard 1 runs the full suite"
+        fi
+      else
+        SCRIPT="$(mktemp)"
+        bgraph command --base "$BASE" --head HEAD --shard "$SHARD" --strip-coverage >"$SCRIPT"
+        bash -e "$SCRIPT"
+      fi
+
+# Shadow mode: run the full suite with JUnit / go test -json output, audit bgraph's selection, and track graduation gate.
+shadow-audit:
+  stage: shadow
+  image: golang:1.24
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  cache:
+    key: "bgraph-shadow-${CI_RUNNER_EXECUTABLE_ARCH}"
+    paths:
+      - .bgraph-cache/
+  before_script:
+    - *install_bgraph
+  script:
+    - |
+      set -euo pipefail
+      export PATH="$HOME/.local/bin:$PATH"
+      RESULTS="$(mktemp)"
+      LOG_FILE="$BGRAPH_CACHE_DIR/shadow.jsonl"
+      TEST_EXIT=0
+      go test -json ./... >"$RESULTS" || TEST_EXIT=$?
+      bgraph audit --base HEAD~1 --head HEAD --results "$RESULTS" --log "$LOG_FILE" || true
+      bgraph audit --summary --log "$LOG_FILE" --markdown
+      # Uncomment to enforce graduation readiness in CI:
+      # bgraph audit --summary --log "$LOG_FILE" --gate min_streak=50,max_regressions=0,max_share=0.5
+      exit "$TEST_EXIT"

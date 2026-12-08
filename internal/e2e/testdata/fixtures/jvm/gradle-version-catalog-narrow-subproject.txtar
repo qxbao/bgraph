@@ -1,0 +1,53 @@
+Gradle version catalog structural alias diffing narrows to the referencing subproject and its project() dependents.
+-- base/settings.gradle --
+rootProject.name = 'demo'
+include ':core', ':app', ':other'
+-- base/gradle/libs.versions.toml --
+[versions]
+guava = "32.1.0-jre"
+slf4j = "2.0.9"
+
+[libraries]
+guava = { module = "com.google.guava:guava", version.ref = "guava" }
+slf4j = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+-- base/core/build.gradle --
+plugins { id 'java' }
+dependencies {
+    implementation libs.guava
+}
+-- base/core/src/main/java/Core.java --
+class Core {}
+-- base/core/src/test/java/CoreTest.java --
+class CoreTest {}
+-- base/app/build.gradle --
+plugins { id 'java' }
+dependencies {
+    implementation project(':core')
+}
+-- base/app/src/main/java/App.java --
+class App {}
+-- base/app/src/test/java/AppTest.java --
+class AppTest {}
+-- base/other/build.gradle --
+plugins { id 'java' }
+dependencies {
+    implementation libs.slf4j
+}
+-- base/other/src/main/java/Other.java --
+class Other {}
+-- base/other/src/test/java/OtherTest.java --
+class OtherTest {}
+-- head/gradle/libs.versions.toml --
+[versions]
+guava = "33.0.0-jre"
+slf4j = "2.0.9"
+
+[libraries]
+guava = { module = "com.google.guava:guava", version.ref = "guava" }
+slf4j = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+-- want --
+notfull
+widen manifest_changed
+select gradle::core
+select gradle::app
+noselect gradle::other

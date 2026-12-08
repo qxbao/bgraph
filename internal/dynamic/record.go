@@ -67,6 +67,13 @@ type Record struct {
 	// Dirs: Go function records list the repository package directories of the test binary's build closure; the record is
 	// usable only while each holds, at the base, no .go file that is not among Deps (a file added to a compiled package).
 	Dirs []string `json:"dirs,omitempty"`
+	// EnvKeys: optional sorted environment variable keys accessed during recording (uRTS parameter-level config slicing).
+	EnvKeys []string `json:"env_keys,omitempty"`
+	// ConfigKeys: optional sorted declarative config parameter keys accessed during recording ("key" or "path:key", uRTS).
+	ConfigKeys []string `json:"config_keys,omitempty"`
+	// WildcardEnv: true when the test enumerated or bulk-read the environment/config (e.g. os.Environ(), conf.getAll()):
+	// uRTS parameter-level slicing fails closed and keeps this unit.
+	WildcardEnv bool `json:"wildcard_env,omitempty"`
 	// RunEnv: a hash of the extra environment variables the recording gave the unit processes (bgraph.RecordOptions.Env), ""
 	// for none. It stays out of Env (the selection computes Env without them) and only tells a resumed recording which records
 	// were made under the same caller environment.
@@ -121,6 +128,16 @@ func (r Record) valid() error {
 	}
 	if strings.ContainsAny(r.Runner, " \t\r\n") {
 		return fmt.Errorf("runner %q is malformed", r.Runner)
+	}
+	for _, k := range r.EnvKeys {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("env_keys contains an empty key")
+		}
+	}
+	for _, k := range r.ConfigKeys {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("config_keys contains an empty key")
+		}
 	}
 	return nil
 }

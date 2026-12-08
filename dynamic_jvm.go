@@ -130,7 +130,14 @@ func (ix *Index) recordJVM(ctx context.Context, opt RecordOptions, rf *rules.Fil
 	if jobs <= 0 {
 		jobs = jvmdyn.DefaultJobs()
 	}
-	m := &jvmdyn.Mapper{Root: ix.repo.Root, Tree: wt, Index: jvmdyn.NewSourceIndex(wt), Trust: trust, SystemDirs: jvmdyn.DefaultSystemDirs()}
+	roots := jvmdyn.DefaultArtifactRoots(opt.runEnv())
+	for _, a := range opt.buildArgs() {
+		if v, ok := strings.CutPrefix(a, "-Dmaven.repo.local="); ok && strings.TrimSpace(v) != "" {
+			roots.M2 = strings.TrimSpace(v)
+		}
+	}
+	m := &jvmdyn.Mapper{Root: ix.repo.Root, Tree: wt, Index: jvmdyn.NewSourceIndex(wt), Trust: trust, SystemDirs: jvmdyn.DefaultSystemDirs(),
+		ArtifactRoots: &roots}
 	var recs []dynamic.Record
 	for _, b := range jvmdyn.Builds(units, all) {
 		ropt := jvmdyn.RunOptions{Root: ix.repo.Root, TmpDir: tmp, JavaHome: home, Agent: agent, Jobs: jobs, Timeout: opt.Timeout,

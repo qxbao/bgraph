@@ -42,6 +42,28 @@ func TestCLIAgentInstallUninstall(t *testing.T) {
 	if code := run([]string{"agent", "install", "--root", sub, "--target", "cursor"}, &out, &errb); code != 2 {
 		t.Errorf("bad target: %d", code)
 	}
+	if code := run([]string{"agent", "install", "--root", sub, "--mcp=bogus"}, &out, &errb); code != 2 {
+		t.Errorf("bad mcp target: %d", code)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"agent", "install", "--root", sub, "--mcp=cursor,vscode,codex", "--json"}, &out, &errb); code != 0 {
+		t.Fatalf("install multi-host mcp: %d %s", code, errb.String())
+	}
+	for _, rel := range []string{".cursor/mcp.json", ".vscode/mcp.json", ".codex/config.toml"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("missing %s: %v", rel, err)
+		}
+	}
+	out.Reset()
+	if code := run([]string{"agent", "uninstall", "--root", sub}, &out, &errb); code != 0 {
+		t.Fatalf("uninstall multi-host mcp: %d %s", code, errb.String())
+	}
+	for _, rel := range []string{".cursor/mcp.json", ".vscode/mcp.json", ".codex/config.toml"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Errorf("%s still exists after uninstall", rel)
+		}
+	}
 	if code := run([]string{"agent", "frob"}, &out, &errb); code != 2 {
 		t.Errorf("bad subcommand: %d", code)
 	}

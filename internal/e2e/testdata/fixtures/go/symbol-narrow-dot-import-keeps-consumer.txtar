@@ -1,0 +1,60 @@
+A downstream package using dot-import (import .) is kept fail-closed while a clean sibling calling only HelperB is skipped.
+-- base/go.mod --
+module example.com/m
+
+go 1.25
+-- base/pkg/util/util.go --
+package util
+
+func HelperA() int {
+	return 10
+}
+
+func HelperB() int {
+	return 20
+}
+-- base/pkg/util/util_test.go --
+package util
+
+import "testing"
+
+func TestUtil(t *testing.T) {}
+-- base/pkg/dotuser/d.go --
+package dotuser
+
+import . "example.com/m/pkg/util"
+
+func UseDot() int { return HelperB() }
+-- base/pkg/dotuser/d_test.go --
+package dotuser
+
+import "testing"
+
+func TestDot(t *testing.T) {}
+-- base/pkg/clean/c.go --
+package clean
+
+import "example.com/m/pkg/util"
+
+func UseClean() int { return util.HelperB() }
+-- base/pkg/clean/c_test.go --
+package clean
+
+import "testing"
+
+func TestClean(t *testing.T) {}
+-- head/pkg/util/util.go --
+package util
+
+func HelperA() int {
+	return 11
+}
+
+func HelperB() int {
+	return 20
+}
+-- want --
+precise go:pkg/util
+precise go:pkg/dotuser
+noselect go:pkg/clean
+scope graph

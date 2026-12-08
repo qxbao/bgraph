@@ -5,6 +5,8 @@
 package classify
 
 import (
+	"path"
+
 	"github.com/qxbao/bgraph/internal/glob"
 	"github.com/qxbao/bgraph/internal/model"
 )
@@ -90,6 +92,15 @@ var harmlessPatterns = []string{
 	".github/PULL_REQUEST_TEMPLATE/**",
 	".github/FUNDING.yml",
 	".mailmap",
+	// Coding-agent MCP and hook configuration files (`bgraph agent install`); note selector checks g.IsNode first,
+	// so any repository where a test explicitly imports or references one remains fail-closed.
+	".mcp.json",
+	".claude/settings.json",
+	".claude/settings.local.json",
+	".codex/hooks.json",
+	".codex/config.toml",
+	".cursor/mcp.json",
+	".vscode/mcp.json",
 }
 
 var docPatterns = []string{"**/*.md", "**/*.markdown", "**/*.rst", "**/*.adoc"}
@@ -130,6 +141,12 @@ func Global(p string) (model.Widening, bool) {
 		}
 	}
 	return model.Widening{}, false
+}
+
+// DelegableGlobal reports whether a global input file may be narrowed by an ecosystem's
+// ClassifyChange before falling back to the global widening table (fail-closed if unclaimed).
+func DelegableGlobal(p string) bool {
+	return path.Base(p) == "pnpm-workspace.yaml"
 }
 
 // Harmless: files provably not affecting tests.

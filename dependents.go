@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/qxbao/bgraph/internal/contract"
 	"github.com/qxbao/bgraph/internal/eco"
 	"github.com/qxbao/bgraph/internal/graph"
 	"github.com/qxbao/bgraph/internal/model"
@@ -44,7 +45,11 @@ func (ix *Index) Dependents(ctx context.Context, q DependentsQuery) (DependentsR
 	if err != nil {
 		return res, err
 	}
-	g := graph.Build(append(slices.Clip(an.Analyses), eco.LinkAnalysis(an.Tree))...)
+	extra := []*eco.Analysis{eco.LinkAnalysis(an.Tree)}
+	if ca := contract.BuildAnalysis(an.Tree, an.Rules); ca != nil {
+		extra = append(extra, ca)
+	}
+	g := graph.Build(append(slices.Clip(an.Analyses), extra...)...)
 
 	var seeds []graph.Seed
 	for _, f := range q.Files {

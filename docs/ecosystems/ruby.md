@@ -13,7 +13,7 @@ own lexer; it never runs Ruby or Bundler.
 | Unit ID format | Repository-relative path, e.g. `spec/models/user_spec.rb` or `features/login.feature`. Whole suites use `<rb-all-tests:DIR>` or `<rb-all-cucumber:DIR>`, with `.` for the root. |
 | Runners | RSpec (`rspec`), Rails (`bin/rails test`), Minitest / Test::Unit (a `ruby -I…` loader, like `Rake::TestTask`'s), Cucumber (`cucumber`) |
 | Manifests/configs read | `Gemfile`, `gems.rb`, `*.gemspec`, `Rakefile` and `*.rake` (`Rake::TestTask`, `RSpec::Core::RakeTask`), `.rspec`, `.rspec-local`, `.rspec-parallel`, `spec/spec.opts`, Cucumber profile file locations |
-| Lockfiles (and level) | `Gemfile.lock`, `gems.locked`: **L0**. See [lockfiles](../lockfiles.md) |
+| Lockfiles (and level) | `Gemfile.lock`, `gems.locked`: **L1** by default (`PATH` subprojects narrow independently; platform/Ruby/Bundler header changes fall back to L0). See [lockfiles](../lockfiles.md) |
 | Dynamic layer | per-method narrowing of selected test files: [dynamic layer, section 10](../dynamic-layer.md#10-ruby-per-method-narrowing) (off by default) |
 
 ## Supported layouts
@@ -151,7 +151,7 @@ Widenings below are `module` tier and tagged `ruby`: they select Ruby units only
 | `Gemfile`, `gems.rb` | `manifest_changed`, scope = its directory (it is code: groups, sources and path gems change what is loaded) |
 | `*.gemspec`: only `summary`, `description`, `homepage`, `author(s)`, `email`, `metadata`, `license(s)`, `post_install_message`, `rdoc_options`, `extra_rdoc_files` assignments (comments and layout ignored) | Nothing |
 | `*.gemspec`: anything else (`version`, `files`, dependencies, `require_paths`, `executables`), added, deleted, or unreadable | `manifest_changed`, scope = its directory |
-| `Gemfile.lock`, `gems.locked` | `lock_changed` at level L0, scope = its directory (every Ruby project below it) |
+| `Gemfile.lock`, `gems.locked` | `lock_changed` at [level L1](../lockfiles.md#level-l1): each Ruby project (`PATH` subproject or root `Gemfile`) whose resolved gem closure changed, plus dependents; falls back to L0 on `PLATFORMS`, `RUBY VERSION`, `BUNDLED WITH` or parse errors |
 | `.rspec`, `.rspec-local`, `.rspec-parallel`, `spec/spec.opts`, `Rakefile`, `*.rake` below `tasks/` or `rakelib/`, `.simplecov` | `test_config_changed`, scope = the project, nested projects included (a root `Rakefile` often runs them) |
 | `cucumber.yml` or `cucumber.yaml` at a Cucumber project's root, in `.config/` or in `config/` | `test_config_changed`, scope = the project; the command uses native profile discovery |
 | `.rubocop.yml`, `.rubocop_todo.yml`, `.reek.yml`, `.yardopts`, `.document`, `.standard.yml` at a project root; `CHANGELOG*` and `*.rdoc` outside test directories | Nothing |
@@ -257,7 +257,9 @@ configuration error: the selection is `full` (`user_rule`).
   `[[dynamic]]`.
 - **Rails applications** have broad boot dependencies. `[[ruby_autoload]]` narrows declared targets when the remaining boot
   dependencies leave room. Use it for conventional lazy code rather than files with boot-time or framework-wide effects.
-- **`Gemfile.lock` is L0**: any change selects every Ruby test below it.
+- **`Gemfile.lock` / `gems.locked` at L1**: `PATH` subprojects narrow independently by resolved gem closure, whereas a
+  single-Gemfile repository shares one closure (so any gem bump there selects its tests) and `PLATFORMS` /
+  `RUBY VERSION` / `BUNDLED WITH` changes fall back to L0.
 - **Heuristic data edges add, never remove.** A data file named by one test's string literal counts as referenced; another
   test reading it through a computed path is not seen.
 - **Cucumber** selects features at file granularity. All features share their support dependencies, and projects with a profile

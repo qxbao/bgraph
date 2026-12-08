@@ -158,6 +158,24 @@ func Guard(sel model.Selection, changes []dynamic.Change, base, head tree.Tree) 
 	return out, ""
 }
 
+// PlainEdge reports whether a static graph edge is one that Dart VM / Flutter line coverage records judge:
+// a direct Dart import/export/part directive, or the structural export-namespace edge. Every other edge
+// (fixture_data, pattern/glob, Flutter assets/host inputs, native assets hooks, runner deps, or edges from
+// another ecosystem) means a test may observe a changed file as data or outside VM coverage, so the unit is
+// tainted and kept.
+func PlainEdge(e model.Edge) bool {
+	isDartNode := func(n string) bool {
+		return dart.DynamicSource(n) || strings.HasPrefix(n, "<dart-exports:")
+	}
+	switch e.Kind {
+	case model.EdgeImport, model.EdgeReExport, model.EdgeInclude:
+		return isDartNode(e.From) && isDartNode(e.To)
+	case model.EdgeImplicit:
+		return e.Spec == "Dart export directives"
+	}
+	return false
+}
+
 // Params is everything Narrow needs besides the selection.
 type Params struct {
 	// Env returns the environment fingerprint for selected unit t at the base, or why there is none.
@@ -166,6 +184,8 @@ type Params struct {
 	Base    tree.Tree
 	UnitEco map[string]string
 	Changed []Changed
+	// Tainted: units the static graph reaches from a changed file through an edge PlainEdge rejects (always kept).
+	Tainted map[string]bool
 }
 
 // Narrow applies the Dart dynamic layer to sel (docs/dynamic-layer.md §14): a narrowable Dart/Flutter test file with a
@@ -205,6 +225,8 @@ func Narrow(sel model.Selection, p Params) model.Selection {
 		switch {
 		case dynamic.AlwaysRunUnit(always, t.Unit):
 			keep = "always run (previously failed or new)"
+		case p.Tainted[t.Unit]:
+			keep = "static graph reaches it through a non-import edge (fixture data, pattern or build input)"
 		case changedPaths[t.Unit]:
 			keep = "the test file itself changed"
 		default:
