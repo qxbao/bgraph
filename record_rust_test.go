@@ -95,6 +95,13 @@ func runFakeRustE2E(role string, args []string) int {
 			fmt.Println(spec.CargoVersion)
 			return 0
 		}
+		if len(args) == 3 && args[0] == "generate-lockfile" && args[1] == "--manifest-path" {
+			if err := os.WriteFile(filepath.Join(filepath.Dir(args[2]), "Cargo.lock"), []byte("version = 4\n"), 0o644); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			return 0
+		}
 		if len(args) > 0 && args[0] == "test" {
 			if !strings.Contains(os.Getenv("CARGO_ENCODED_RUSTFLAGS"), "instrument-coverage") {
 				fmt.Fprintln(os.Stderr, "missing instrument-coverage")
@@ -394,6 +401,7 @@ func TestRecordAndNarrowRustEndToEnd(t *testing.T) {
 		t.Skip("no git")
 	}
 	root := testRepo(t, map[string]string{
+		".gitignore":                    "Cargo.lock\n/target/\n", // a library: the lockfile is not committed
 		"Cargo.toml":                    "[workspace]\nmembers = [\"crates/core\", \"crates/app\"]\nresolver = \"2\"\n",
 		"crates/core/Cargo.toml":        "[package]\nname = \"core_lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
 		"crates/core/src/lib.rs":        rustCoreLib,
@@ -566,6 +574,28 @@ func TestRecordAndNarrowRustEndToEnd(t *testing.T) {
 	if u := byUnit["crates/core::doc"]; u.ClassFilter {
 		t.Fatalf("crates/core::doc must never be narrowed")
 	}
+	// The untracked Cargo.lock (record resolved it) keys the environment: another resolution, which no diff shows, leaves the
+	// records unusable rather than stale.
+	lockPath := filepath.Join(root, "Cargo.lock")
+	lockWas, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatalf("record must have resolved the missing Cargo.lock: %v", err)
+	}
+	if err := os.WriteFile(lockPath, append(slices.Clone(lockWas), "# cargo update\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	selLock, err := ix.Select(ctx, Change{Base: "HEAD", Worktree: true, Dynamic: DynamicOn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range selLock.Tests {
+		if x.ClassFilter {
+			t.Fatalf("%s narrowed with records made under another Cargo.lock (%s)", x.Unit, x.Dynamic)
+		}
+	}
+	if err := os.WriteFile(lockPath, lockWas, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 5. Verify runner.Commands produces `-- --exact` and `--no-run` commands.
 	plan, err := runner.Commands(selOn, runner.Options{})
@@ -652,6 +682,7 @@ func TestRecordRustRunnerArgs(t *testing.T) {
 		t.Skip("no git")
 	}
 	root := testRepo(t, map[string]string{
+		".gitignore": "Cargo.lock\n/target/\n",
 		"Cargo.toml": "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
 		"src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\npub fn sub(a: i32, b: i32) -> i32 {\n    a - b\n}\n",
 	})
@@ -749,8 +780,8 @@ func TestRustRealToolchainProbe(t *testing.T) {
 	if !strings.HasPrefix(p.CargoVersion, "cargo ") || !strings.HasPrefix(p.RustcVersion, "rustc ") || p.Host == "" || p.Sysroot == "" {
 		t.Fatalf("unexpected real probe: %+v", p)
 	}
-	fp1 := rustdyn.Fingerprint(p, nil, nil)
-	fp2 := rustdyn.Fingerprint(p, nil, nil)
+	fp1 := rustdyn.Fingerprint(p, nil, nil, nil)
+	fp2 := rustdyn.Fingerprint(p, nil, nil, nil)
 	if fp1 == "" || fp1 != fp2 {
 		t.Fatalf("non-deterministic fingerprint: %q vs %q", fp1, fp2)
 	}

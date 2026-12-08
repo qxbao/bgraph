@@ -140,9 +140,17 @@ func cfSkipString(src []byte, i int, cs bool) int {
 	return n
 }
 
+// cfHeads are the tokens that, first on a line, mark a declaration or directive line (not mutated).
+var cfHeads = map[string]bool{"import": true, "package": true, "using": true, "namespace": true, "@": true, "[": true, "#": true, "class": true,
+	"interface": true, "enum": true, "record": true, "struct": true, "fun": true, "typealias": true, "annotation": true}
+
 // cfScan returns the mutation candidates of one source file.
 func cfScan(src []byte, cs bool) []rustCand {
-	toks := lexCFamily(src, cs)
+	return cfScanToks(src, lexCFamily(src, cs), cfHeads)
+}
+
+// cfScanToks returns the mutation candidates among toks (the significant tokens of src); a line whose first token is in heads is skipped.
+func cfScanToks(src []byte, toks []cfTok, heads map[string]bool) []rustCand {
 	var out []rustCand
 	txt := func(k int) string {
 		if k < 0 || k >= len(toks) {
@@ -182,12 +190,7 @@ func cfScan(src []byte, cs bool) []rustCand {
 		lastOff = t.start
 		if l := curLine; l != line {
 			line = l
-			switch txt(k) {
-			case "import", "package", "using", "namespace", "@", "[", "#", "class", "interface", "enum", "record", "struct", "fun", "typealias", "annotation":
-				skipLine = true
-			default:
-				skipLine = false
-			}
+			skipLine = heads[txt(k)]
 			if t.kind == cfName && strings.HasPrefix(txt(k), "@") {
 				skipLine = true
 			}
@@ -274,7 +277,11 @@ func cfSourceDir(f, prefix string) bool {
 func GenCFamilyMutants(files []RustMutantSource, cs bool, seed, idPrefix string, n int) []T2Mutant {
 	cands := map[string][]rustCand{}
 	for _, f := range files {
-		cands[f.Path] = cfScan(f.Data, cs)
+		if strings.HasSuffix(f.Path, ".scala") {
+			cands[f.Path] = scalaScan(f.Data)
+		} else {
+			cands[f.Path] = cfScan(f.Data, cs)
+		}
 	}
 	return spreadMutants(files, cands, nil, seed, idPrefix, n)
 }

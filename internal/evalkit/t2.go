@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -57,6 +58,12 @@ type T2Repo struct {
 
 	Packages []string `json:"packages,omitempty"` // dart: package directories whose whole `dart test` suites the oracle runs ("." = root)
 	Image    string   `json:"image,omitempty"`    // dart: Docker image of the toolchain (pinned by digest)
+
+	// Toolchain pins the toolchain versions CI installs for this repo (e.g. {"zig": "0.15.2"}, {"elixir": "1.19", "otp": "28"}); the
+	// verify-eval workflow passes them to the setup actions. Steps (zig): the `zig build` test steps the oracle runs (default: every
+	// step whose name starts with "test", from `zig build -l`).
+	Toolchain map[string]string `json:"toolchain,omitempty"`
+	Steps     []string          `json:"steps,omitempty"`
 }
 
 // T2Manifest is the T2 repo manifest.
@@ -150,13 +157,20 @@ func killTree(cmd *exec.Cmd) {
 	cmd.Process.Kill()
 }
 
-// runProc runs name args in dir; on timeout kills the whole process tree. Returns stdout and the stderr tail.
+// pipeWaitDelay bounds how long Wait waits for the output pipes once the command has exited or been killed: a descendant
+// that left the process group (a build server daemon, a process a test spawned with setsid) may hold them open forever.
+var pipeWaitDelay = time.Minute // a variable for tests
+
+// runProc runs name args in dir in its own process group (unix); on timeout or cancellation it kills the whole group (the
+// tree on Windows). Returns stdout and the stderr tail.
 func runProc(ctx context.Context, dir string, env []string, timeout time.Duration, name string, args ...string) (stdout string, tail string, timedOut bool, err error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.WaitDelay = pipeWaitDelay
+	setProcGroup(cmd)
 	if err = cmd.Start(); err != nil {
 		return "", "", false, err
 	}
@@ -168,12 +182,15 @@ func runProc(ctx context.Context, dir string, env []string, timeout time.Duratio
 	case err = <-done:
 	case <-t.C:
 		timedOut = true
-		killTree(cmd)
+		killGroup(cmd)
 		err = <-done
 	case <-ctx.Done():
-		killTree(cmd)
+		killGroup(cmd)
 		<-done
 		return "", "", false, ctx.Err()
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the command itself exited successfully; only a leftover descendant held the pipes
 	}
 	tail = errb.String()
 	if len(tail) > 1500 {
@@ -478,7 +495,11 @@ type T2Config struct {
 	Rebuild    bool      // drop the repo's oracle cache, re-run every mutation
 	Reconfirm  bool      // re-confirm killed mutations not yet confirmed (re-run just the red files), without re-running the full suite
 	Deadline   time.Time // rust: stop starting new mutants after this time (zero = no limit)
-	Log        func(format string, a ...any)
+	// Shard K of Shards (1-based; Shards <= 1 = no sharding): only the mutants whose index i in the generated list has
+	// i % Shards == Shard-1 run, and the killed-mutant target shrinks accordingly (see shardMutants). Only ecosystems in
+	// T2ShardEcos support it.
+	Shard, Shards int
+	Log           func(format string, a ...any)
 }
 
 func (c *T2Config) logf(f string, a ...any) {
@@ -616,6 +637,10 @@ func (r T2Repo) BuildOracle(ctx context.Context, cfg *T2Config, store *OracleSto
 		return r.buildOraclePHP(ctx, cfg, store, have)
 	case "dart":
 		return r.buildOracleDart(ctx, cfg, store, have)
+	case "elixir":
+		return r.buildOracleElixir(ctx, cfg, store, have)
+	case "zig":
+		return r.buildOracleZig(ctx, cfg, store, have)
 	}
 	root := filepath.Join(cfg.Dir, r.Dir)
 	if err := r.ensureClean(ctx, root); err != nil {
@@ -836,6 +861,13 @@ func (r T2Repo) CheckMutant(ctx context.Context, ix *bgraph.Index, root, idxDir 
 	case "php", "swift", "cpp", "dart":
 		ck.Changed = sel.Changed
 		return ck
+	case "elixir":
+		ck.Changed = sel.Changed
+		return ck
+	case "zig":
+		ck.Changed = sel.Changed
+		ck.Missed = zigMissed(sel, rec.Red)
+		return ck
 	}
 	diagFor := ck.Missed
 	if len(diagFor) == 0 && len(ck.NativeOnly) > 0 {
@@ -864,7 +896,10 @@ func (r T2Repo) CheckMutant(ctx context.Context, ix *bgraph.Index, root, idxDir 
 
 // T2RepoResult is the result for one repo.
 type T2RepoResult struct {
-	Repo                 T2Repo     `json:"repo"`
+	Repo T2Repo `json:"repo"`
+	// ShardsSeen / ShardsOf: the shards merged into this result (MergeT2) and how many there are.
+	ShardsSeen           []int      `json:"shards_seen,omitempty"`
+	ShardsOf             int        `json:"shards_of,omitempty"`
 	Baseline             T2Baseline `json:"baseline"`
 	Checks               []T2Check  `json:"checks"`
 	Killed               int        `json:"killed"`
@@ -887,6 +922,9 @@ type T2Result struct {
 	Wall       time.Duration  `json:"wall"`
 	RunTests   bool           `json:"run_tests"`
 	Violations int            `json:"violations"`
+	// Shard and Shards record the CI shard (K of N) a result comes from (0 when not sharded), so t2-merge can name shards that left no result.
+	Shard  int `json:"shard,omitempty"`
+	Shards int `json:"shards,omitempty"`
 }
 
 // RunT2 builds the oracle (if RunTests) then checks bgraph against the cached oracle. Repos run in parallel.
@@ -895,6 +933,9 @@ func RunT2(ctx context.Context, cfg T2Config) (T2Result, error) {
 	store := &OracleStore{Path: cfg.oraclePath()}
 	repos := cfg.selected()
 	res := T2Result{RunTests: cfg.RunTests, Repos: make([]T2RepoResult, len(repos))}
+	if cfg.sharded() {
+		res.Shard, res.Shards = cfg.Shard, cfg.Shards
+	}
 	have := map[string]T2Record{}
 	if recs, err := store.Load(); err == nil {
 		for _, r := range recs {
@@ -962,7 +1003,7 @@ func (r T2Repo) checkAll(ctx context.Context, cfg *T2Config, root string, recs [
 		return
 	}
 	defer ix.Close()
-	if r.Eco == "rust" || r.Eco == "python" || r.Eco == "jvm" || r.Eco == "dotnet" || r.Eco == "go" || r.Eco == "ruby" || r.Eco == "swift" || r.Eco == "cpp" || r.Eco == "dart" {
+	if r.Eco == "rust" || r.Eco == "python" || r.Eco == "jvm" || r.Eco == "dotnet" || r.Eco == "go" || r.Eco == "ruby" || r.Eco == "swift" || r.Eco == "cpp" || r.Eco == "dart" || r.Eco == "elixir" || r.Eco == "zig" {
 		if b, err := os.ReadFile(filepath.Join(cfg.Dir, "mutants-"+r.Dir+".json")); err == nil {
 			var c struct {
 				Mutants []T2Mutant `json:"mutants"`

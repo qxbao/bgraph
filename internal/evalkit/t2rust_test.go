@@ -98,7 +98,7 @@ func TestParseCargoTest(t *testing.T) {
 		"     Running unittests crates/matcher/src/lib.rs (target/debug/deps/grep_matcher-0123456789abcdef.exe)\n" +
 		"running 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed\n\n" +
 		"     Running unittests crates/core/main.rs (target/debug/deps/rg-0123456789abcdef.exe)\n" +
-		"running 2 tests\ntest x ... FAILED\ntest y ... ok\n\ntest result: FAILED. 1 passed; 1 failed\n\n" +
+		"running 3 tests\ntest x ... FAILED\ntest y ... ok\ntest m::z - should panic ... FAILED\n\ntest result: FAILED. 1 passed; 2 failed\n\n" +
 		"error: test failed, to rerun pass `-p ripgrep --bin rg`\n" +
 		"     Running tests/tests.rs (target/debug/deps/integration-0123456789abcdef.exe)\n" +
 		"running 1 test\nerror: process didn't exit successfully\n" +
@@ -109,7 +109,7 @@ func TestParseCargoTest(t *testing.T) {
 	if !reflect.DeepEqual(run.Units, want) || run.CompileErr || len(run.Unmapped) != 0 {
 		t.Fatalf("%+v", run)
 	}
-	if !reflect.DeepEqual(run.Names[".::bin:rg"], []string{"x"}) {
+	if !reflect.DeepEqual(run.Names[".::bin:rg"], []string{"m::z", "x"}) { // a #[should_panic] test, without libtest's suffix
 		t.Fatalf("names %v", run.Names)
 	}
 	ce := rm.parseCargoTest("error[E0308]: mismatched types\nerror: could not compile `x` (lib) due to 1 previous error\n")

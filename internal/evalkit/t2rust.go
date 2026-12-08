@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -111,7 +112,7 @@ var (
 // RustRun is the parsed outcome of one `cargo test` invocation.
 type RustRun struct {
 	Units      map[string]string   // unit -> passed | failed
-	Names      map[string][]string // unit -> sorted names of the tests that failed in it (as printed by libtest)
+	Names      map[string][]string // unit -> sorted names of the tests that failed in it (libtest's, without " - should panic")
 	CompileErr bool
 	Detail     string   // first error line for a compile error / fatal failure
 	Unmapped   []string // headers that could not be mapped to a unit
@@ -193,7 +194,9 @@ func (rm *rustMap) parseCargoTest(out string) RustRun {
 			mark(cur, "failed")
 		}
 		if m := reTestFail.FindStringSubmatch(line); m != nil && cur != "" {
-			run.Names[cur] = append(run.Names[cur], m[1])
+			// libtest prints a #[should_panic] test as "name - should panic"; the test is "name" (what --exact and the layer's
+			// filters use)
+			run.Names[cur] = append(run.Names[cur], strings.TrimSuffix(m[1], " - should panic"))
 		}
 		if m := reFailedTg.FindStringSubmatch(line); m != nil {
 			pd, ok := rm.pkgDir[m[1]]
@@ -278,7 +281,12 @@ func (r T2Repo) rustSuite(ctx context.Context, cfg *T2Config, rm *rustMap, timeo
 	} else {
 		args = append(args, only...)
 	}
-	args = append(args, "--no-fail-fast")
+	// cargo's own flags go before the "--" that starts the test binary's arguments
+	if i := slices.Index(args, "--"); i >= 0 {
+		args = slices.Insert(args, i, "--no-fail-fast")
+	} else {
+		args = append(args, "--no-fail-fast")
+	}
 	t0 := time.Now()
 	out, to, err := runCombined(ctx, rm.root, r.rustEnv(cfg), timeout, "cargo", args...)
 	d := time.Since(t0)

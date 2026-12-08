@@ -1,0 +1,28 @@
+{
+ "version": 1,
+ "notes": "Dart and Flutter dynamic-layer evaluation (`bgraph-eval dartdyn t2|guard`, docs/evaluation.md \"Rust and Dart dynamic layers\"), run on GitHub's ubuntu-latest runners with the host toolchain: \"image\": \"native\" runs `dart test --reporter json` (or `flutter test --reporter json` for a package whose pubspec depends on the Flutter SDK) directly in the checkout, no Docker. Toolchain: Dart stable (3.10 or later) for petitparser; Flutter stable (its bundled Dart) for provider, on PATH as dart and flutter. First the static oracle of this manifest: `BGRAPH_DART_IMAGE=native bgraph-eval t2 --ecosystem dart --manifest evalkit/manifest/t2-dart-dyn.json --dir <t2>`; then `bgraph-eval dartdyn t2 --t2 <t2>` and `dartdyn guard`. petitparser reuses the static Dart T2 set's R; provider (packages/provider: 17 widget-test files, a flutter_test_config.dart) is its HEAD on 2026-12-07.",
+ "repos": [
+  {
+   "name": "petitparser/dart-petitparser",
+   "dir": "petitparser__dart-petitparser",
+   "remote": "https://github.com/petitparser/dart-petitparser.git",
+   "r": "7b03d65c44a2db598206e4bd1ddf1cbc6bdf6216",
+   "eco": "dart",
+   "image": "native",
+   "packages": ["."],
+   "tries": 40,
+   "seed": "dart-dyn-v1"
+  },
+  {
+   "name": "rrousselGit/provider",
+   "dir": "rrousselGit__provider",
+   "remote": "https://github.com/rrousselGit/provider.git",
+   "r": "3ed4c6d6b1700c08256f25a034bb93f943bd7236",
+   "eco": "dart",
+   "image": "native",
+   "packages": ["packages/provider"],
+   "tries": 30,
+   "seed": "dart-dyn-v1"
+  }
+ ]
+}

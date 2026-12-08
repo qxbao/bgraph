@@ -56,8 +56,15 @@ type dartRun struct {
 
 // dartSuitePath turns a suite path of `dart test` run in package directory pkg into a repo-relative path.
 func dartSuitePath(pkg, p string) string {
+	return dartSuitePathIn("/repo", pkg, p)
+}
+
+// dartSuitePathIn is dartSuitePath for a checkout at root ("/repo" in the container, the host path in native mode): an
+// absolute suite path under root is made repo-relative, a relative one is relative to the package directory.
+func dartSuitePathIn(root, pkg, p string) string {
 	p = strings.ReplaceAll(p, "\\", "/")
-	if rest, ok := strings.CutPrefix(p, "/repo/"); ok {
+	root = strings.TrimSuffix(strings.ReplaceAll(root, "\\", "/"), "/")
+	if rest, ok := strings.CutPrefix(p, root+"/"); ok {
 		return rest
 	}
 	if pkg == "" || pkg == "." {
@@ -69,6 +76,11 @@ func dartSuitePath(pkg, p string) string {
 // parseDartTestJSON reads the JSON reporter's event stream of a run in package directory pkg. Lines that are not JSON
 // events (output of child processes) are skipped.
 func parseDartTestJSON(pkg string, data []byte) (dartRun, error) {
+	return parseDartTestJSONIn("/repo", pkg, data)
+}
+
+// parseDartTestJSONIn is parseDartTestJSON for a checkout at root (see dartSuitePathIn).
+func parseDartTestJSONIn(root, pkg string, data []byte) (dartRun, error) {
 	run := dartRun{Tests: map[string]dartTest{}}
 	suites := map[int]string{}
 	keys := map[int]string{}
@@ -104,7 +116,7 @@ func parseDartTestJSON(pkg string, data []byte) (dartRun, error) {
 			if ev.Suite == nil || ev.Suite.Path == nil {
 				return run, fmt.Errorf("suite event without a path: %s", line)
 			}
-			suites[ev.Suite.ID] = dartSuitePath(pkg, *ev.Suite.Path)
+			suites[ev.Suite.ID] = dartSuitePathIn(root, pkg, *ev.Suite.Path)
 		case "testStart":
 			if ev.Test == nil {
 				continue
@@ -185,12 +197,40 @@ func (d dartRun) redUnits(excluded map[string]bool) (red, onlyExcluded []string)
 	return slices.Sorted(maps.Keys(r)), slices.Sorted(maps.Keys(x))
 }
 
-// dartContainer is the long-lived container of one repo.
+// dartContainer is the long-lived container of one repo, or, in native mode (image "native": the manifest's "image" or
+// $BGRAPH_DART_IMAGE), the host toolchain run directly in the checkout: dart, or flutter for a package whose pubspec depends
+// on the Flutter SDK, from PATH; the host pub cache is used. Native mode is what the CI evaluation runs (no Docker there).
 type dartContainer struct {
 	name  string
 	image string
 	env   []string
 	args  []string
+
+	native  bool
+	root    string          // native: the checkout
+	flutter map[string]bool // native: packages run with flutter
+}
+
+// dartNativeImage selects native mode.
+const dartNativeImage = "native"
+
+// dartFlutterSDKDep matches a pubspec dependency on the Flutter SDK (`sdk: flutter`).
+var dartFlutterSDKDep = regexp.MustCompile(`(?m)^\s+sdk:\s*["']?flutter["']?\s*$`)
+
+// dartTool returns the executable that runs package pkg: flutter for a Flutter package in native mode, else dart.
+func (c *dartContainer) dartTool(pkg string) string {
+	if c.native && c.flutter[pkg] {
+		return "flutter"
+	}
+	return "dart"
+}
+
+// run runs a toolchain command in package pkg (in the container, or natively in the checkout).
+func (c *dartContainer) run(ctx context.Context, pkg string, timeout time.Duration, cmd ...string) (stdout, tail string, timedOut bool, err error) {
+	if c.native {
+		return runProc(ctx, filepath.Join(c.root, filepath.FromSlash(pkg)), c.env, timeout, cmd[0], cmd[1:]...)
+	}
+	return runProc(ctx, "", nil, timeout, "docker", c.execArgs(pkg, cmd...)...)
 }
 
 func (r T2Repo) dartImage() string {
@@ -212,6 +252,17 @@ func startDartContainer(ctx context.Context, r T2Repo, root string) (*dartContai
 	if img == "" {
 		return nil, fmt.Errorf("%s: no Dart image (manifest \"image\" or $BGRAPH_DART_IMAGE)", r.Name)
 	}
+	if img == dartNativeImage {
+		c := &dartContainer{image: img, env: r.Env, args: r.Args, native: true, root: root, flutter: map[string]bool{}}
+		for _, p := range r.dartPackages() {
+			b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p), "pubspec.yaml"))
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", r.Name, err)
+			}
+			c.flutter[p] = dartFlutterSDKDep.Match(b)
+		}
+		return c, nil
+	}
 	c := &dartContainer{name: "bgraph-dart-t2-" + strings.NewReplacer("/", "-", "_", "-", ".", "-").Replace(r.Dir), image: img, env: r.Env, args: r.Args}
 	exec.CommandContext(ctx, "docker", "rm", "-f", c.name).Run()
 	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--name", c.name, "-v", root+":/repo", "-v", dartPubCacheVolume+":/root/.pub-cache",
@@ -223,6 +274,9 @@ func startDartContainer(ctx context.Context, r T2Repo, root string) (*dartContai
 }
 
 func (c *dartContainer) stop() {
+	if c.native {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	exec.CommandContext(ctx, "docker", "rm", "-f", c.name).Run()
@@ -239,7 +293,7 @@ func (c *dartContainer) execArgs(pkg string, cmd ...string) []string {
 // pubGet resolves every package once (a workspace member resolves its workspace).
 func (c *dartContainer) pubGet(ctx context.Context, pkgs []string) error {
 	for _, p := range pkgs {
-		out, tail, to, err := runProc(ctx, "", nil, 15*time.Minute, "docker", c.execArgs(p, "dart", "pub", "get")...)
+		out, tail, to, err := c.run(ctx, p, 15*time.Minute, c.dartTool(p), "pub", "get")
 		if err != nil || to {
 			return fmt.Errorf("dart pub get in %s: %v (timeout %v): %s %s", p, err, to, lastBytes(out, 1500), tail)
 		}
@@ -266,13 +320,21 @@ func (c *dartContainer) runPackages(ctx context.Context, pkgs []string, timeout 
 	results := make([]res, len(pkgs))
 	start := time.Now()
 	var wg sync.WaitGroup
+	var flutterMu sync.Mutex
 	for i, p := range pkgs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			secs := strconv.Itoa(int(timeout.Seconds()))
 			cmd := append([]string{"timeout", "-s", "KILL", secs, "dart", "test", "--reporter", "json"}, c.args...)
-			out, tail, to, err := runProc(ctx, "", nil, timeout+time.Minute, "docker", c.execArgs(p, cmd...)...)
+			if c.native { // runProc enforces the timeout; flutter test prints the same JSON events as package:test
+				cmd = append([]string{c.dartTool(p), "test", "--reporter", "json"}, c.args...)
+				if c.flutter[p] {
+					flutterMu.Lock() // one flutter process at a time: concurrent runs contend for the SDK lock
+					defer flutterMu.Unlock()
+				}
+			}
+			out, tail, to, err := c.run(ctx, p, timeout+time.Minute, cmd...)
 			if logDir != "" {
 				os.MkdirAll(logDir, 0o755)
 				os.WriteFile(filepath.Join(logDir, label+"-"+strings.ReplaceAll(p, "/", "_")+".jsonl"), []byte(out), 0o644)
@@ -281,7 +343,11 @@ func (c *dartContainer) runPackages(ctx context.Context, pkgs []string, timeout 
 				results[i] = res{status: "error", err: ctx.Err()}
 				return
 			}
-			run, perr := parseDartTestJSON(p, []byte(out))
+			root := "/repo"
+			if c.native {
+				root = c.root
+			}
+			run, perr := parseDartTestJSONIn(root, p, []byte(out))
 			switch {
 			case perr != nil:
 				results[i] = res{status: "error", err: fmt.Errorf("%s: %v", p, perr)}
@@ -460,6 +526,15 @@ func (r T2Repo) buildOracleDart(ctx context.Context, cfg *T2Config, store *Oracl
 		return err
 	}
 	cfg.logf("%s: Dart baseline %d suites, %d tests, %d broken, %d flaky", r.Name, baseline.Files, baseline.Tests, len(baseline.Failing), len(baseline.Flaky))
+	// Files the unmutated suite itself writes (provider: `flutter test` rewrites analysis_options.yaml on every run) are restored
+	// after each mutant run without making it an error; only writes the baseline does not make are.
+	baseSummary, baseDirty, err := r.dartRestoreTree(ctx, root)
+	if err != nil {
+		return err
+	}
+	if len(baseDirty) > 0 {
+		cfg.logf("%s: the suite at R writes into the checkout (restored after every run): %s", r.Name, short(baseSummary))
+	}
 	excluded := map[string]bool{}
 	for _, keys := range baseline.FailingTests {
 		for _, k := range keys {
@@ -489,9 +564,9 @@ func (r T2Repo) buildOracleDart(ctx context.Context, cfg *T2Config, store *Oracl
 		}
 		// A test may write into the checkout (a mutated `melos init` targets the working directory): restore tracked files and
 		// remove new untracked ones (ignored files such as .dart_tool/ stay), and record the run as an error.
-		if dirty, err := r.dartRestoreTree(ctx, root); err != nil {
+		if dirty, paths, err := r.dartRestoreTree(ctx, root); err != nil {
 			return err
-		} else if dirty != "" {
+		} else if dirty != "" && !dartWritesKnown(paths, baseDirty) {
 			rec.Status, rec.Red, rec.RedUnconfirmed = "error", nil, nil
 			rec.Detail = "the mutant's tests wrote into the checkout (restored): " + dirty
 		}
@@ -576,21 +651,52 @@ func (r T2Repo) dartMutantVerdict(ctx context.Context, c *dartContainer, root st
 
 // dartRestoreTree checks the checkout after a mutant run (the mutated file is already restored). It returns the
 // porcelain status when tests changed it, after restoring tracked files and removing untracked, non-ignored files.
-func (r T2Repo) dartRestoreTree(ctx context.Context, root string) (string, error) {
+func (r T2Repo) dartRestoreTree(ctx context.Context, root string) (string, []string, error) {
 	st, err := git(ctx, root, "status", "--porcelain")
 	if err != nil || strings.TrimSpace(st) == "" {
-		return "", err
+		return "", nil, err
 	}
 	if _, err := git(ctx, root, "checkout", "-q", "--", "."); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if _, err := git(ctx, root, "clean", "-q", "-f", "-d"); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if after, err := git(ctx, root, "status", "--porcelain"); err != nil || strings.TrimSpace(after) != "" {
-		return "", fmt.Errorf("could not restore %s: %v %s", root, err, after)
+		return "", nil, fmt.Errorf("could not restore %s: %v %s", root, err, after)
 	}
-	return lastBytes(strings.TrimSpace(st), 300), nil
+	return lastBytes(strings.TrimSpace(st), 300), porcelainPaths(st), nil
+}
+
+// porcelainPaths returns the paths of `git status --porcelain` output (both sides of a rename).
+func porcelainPaths(st string) []string {
+	var out []string
+	for line := range strings.SplitSeq(st, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if len(line) < 4 {
+			continue
+		}
+		p := line[3:]
+		if from, to, ok := strings.Cut(p, " -> "); ok {
+			out = append(out, strings.Trim(from, `"`), strings.Trim(to, `"`))
+			continue
+		}
+		out = append(out, strings.Trim(p, `"`))
+	}
+	return out
+}
+
+// dartWritesKnown reports whether every path a mutant run wrote is one the unmutated suite also writes.
+func dartWritesKnown(paths, baseline []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	for _, p := range paths {
+		if !slices.Contains(baseline, p) {
+			return false
+		}
+	}
+	return true
 }
 
 // dartMissingSuites returns the baseline suites absent from a run.

@@ -1726,8 +1726,8 @@ executed line of every covered repository `.rs` file for process-spawning calls 
 an incomplete record and is always kept, while sibling test functions that do not execute it stay complete.
 
 A record is also **incomplete** when: the test timed out, was ignored (`#[ignore]`), did not run, exited without writing a
-`.profraw` file, failed `llvm-profdata` or `llvm-cov`, depended on an out-of-repo `path` crate, compiled an untracked file,
-covered an unmapped/uncompiled file, or failed the canary (target root missing from deps or zero executed lines recorded).
+`.profraw` file, failed `llvm-profdata` or `llvm-cov`, depended on an out-of-repo `path` crate, compiled an untracked file
+(other than an untracked `Cargo.lock`, which the fingerprint pins, [13.5](#135-environment-fingerprint)), covered an unmapped/uncompiled file, or failed the canary (target root missing from deps or zero executed lines recorded).
 
 ### 13.5 Environment fingerprint
 
@@ -1736,7 +1736,12 @@ covered an unmapped/uncompiled file, or failed the canary (target root missing f
 `cargo` (`[dynamic_layer] cargo`, `--cargo`, `Options.Cargo`, default `cargo` on PATH); build-affecting environment variables
 (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_CFG_*`, `CARGO_UNSTABLE_*`,
 `CARGO_TARGET_*_{RUSTFLAGS,LINKER,RUNNER}`, `RUSTUP_TOOLCHAIN`, `RUSTC`, `RUSTC_*WRAPPER`, `CARGO_INCREMENTAL`, `CC`, `CXX`,
-`CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `PKG_CONFIG*`, `TARGET`); and extra recording build arguments. `[runner_args]` /
+`CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `PKG_CONFIG*`, `TARGET`); extra recording build arguments; and the content digest of every
+**untracked** `Cargo.lock` on disk that governs a package of the tree (the nearest one in the package directory or an
+ancestor). Libraries often do not commit `Cargo.lock`: their tests run with the versions resolved on disk, and a `cargo update`
+changes them without any diff, so it makes the records unusable instead of stale. A tracked `Cargo.lock` is a record
+dependency instead, and its changes are refused by the guard. A package governed by no lockfile at all has no fingerprint
+(selection skips the layer); `bgraph record` first runs `cargo generate-lockfile` for it, as its first build would. `[runner_args]` /
 `[runner_env]` for `cargo` are mixed in via [5.1](#51-runner-arguments).
 
 ### 13.6 Running a narrowed selection

@@ -1,0 +1,409 @@
+# Real-repository evaluation (docs/evaluation.md "CI evaluation") of the ecosystems listed in T2_CI_ECOS. Like verify.yml it runs
+# only on a push to the `verify` branch or by hand, never in the regular CI, and nothing runs on a developer machine.
+#
+# Two families of ecosystem names, each backed by evalkit/manifest/t2-<name>.json:
+#   static T2 (elixir, zig, scala, ...): for every repository the `plan` job emits N shard jobs; each clones the repository at
+#     its pinned R, installs the toolchain the manifest pins, and runs
+#       bgraph-eval t2 --ecosystem <eco> --repos <repo> --shard K/N --run-tests
+#     which seeds one-token bugs, runs the whole suite on each (the oracle) and checks that bgraph's selection for the mutant's
+#     diff contains every test unit the bug turned red. `scala` is the JVM oracle on sbt and Mill builds (manifest repos have
+#     eco "jvm" and runner "sbt" or "mill").
+#   dynamic layer (<base>-dyn: rust-dyn, dart-dyn): one job per repository (never sharded: every job would rebuild the same
+#     static oracle) running the static oracle of t2-<base>-dyn.json, then `bgraph-eval <base>dyn t2` (record at R, then for
+#     every killed mutant the selection with the dynamic layer must still contain every red test) and `<base>dyn guard` (how
+#     often the layer narrows or falls back over the 300 first-parent commits ending at R).
+# The `report` job merges the static shards (`bgraph-eval t2-merge`, also covering the dynamic jobs' static oracles) and the
+# dynamic-layer results (`<base>dyn t2 --render`), writes one step summary and fails on any safety violation or on a repository
+# without evidence.
+#
+# Adding a static-T2 ecosystem:
+#   1. Make its T2 oracle builder honour sharding (filter with cfg.shardMutants, aim at cfg.shardKillTarget(r.Mutants)) and add
+#      it to evalkit.T2ShardEcos.
+#   2. Add evalkit/manifest/t2-<eco>.json; give every repo a "toolchain" map with the versions to install (a repo's "jdk" and
+#      "runner" fields are copied into it as well).
+#   3. Add <eco> to T2_CI_ECOS below.
+#   4. Add the toolchain setup to the `eval` job as steps guarded by `if: matrix.eco == '<eco>'`, reading the versions from
+#      matrix.toolchain.<key> (and a cache step if dependencies are downloaded).
+# Adding a dynamic-layer evaluation: implement `bgraph-eval <base>dyn t2|guard`, add evalkit/manifest/t2-<base>-dyn.json, add
+# <base>-dyn to T2_CI_ECOS and its toolchain steps keyed on matrix.eco.
+name: Verify (evaluation)
+
+on:
+  push:
+    branches: [verify]
+  workflow_dispatch:
+    inputs:
+      ecosystems:
+        description: "Comma-separated ecosystems without spaces, e.g. elixir,zig,scala,rust-dyn,dart-dyn (default: T2_CI_ECOS)"
+        required: false
+        default: ""
+      shards:
+        description: "Shards per repository (static T2 only; dynamic-layer jobs are never sharded)"
+        required: false
+        default: "4"
+      repos:
+        description: "Only these repositories (comma-separated names or checkout dirs; empty = all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "0"
+  T2_CI_ECOS: elixir,zig,scala,rust-dyn,dart-dyn
+
+jobs:
+  build:
+    name: build bgraph-eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -o dist/bgraph-eval ./cmd/bgraph-eval
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bgraph-eval
+          path: dist/
+          retention-days: 3
+
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the job matrix from the manifests
+        id: plan
+        env:
+          ECOS: ${{ inputs.ecosystems }}
+          SHARDS: ${{ inputs.shards }}
+          REPOS: ${{ inputs.repos }}
+        run: |
+          set -euo pipefail
+          ecos=${ECOS:-$T2_CI_ECOS}
+          shards=${SHARDS:-4}
+          case "$shards" in '' | *[!0-9]* | 0) echo "::error::shards must be a positive integer, got '$shards'"; exit 1 ;; esac
+          entries=$(
+            for eco in ${ecos//,/ }; do
+              f=evalkit/manifest/t2-$eco.json
+              if [ ! -f "$f" ]; then
+                echo "::error::no manifest $f" >&2
+                exit 1
+              fi
+              case "$eco" in
+                *-dyn) family=dyn base=${eco%-dyn} n=1 ;;
+                *) family=t2 base=$eco n=$shards ;;
+              esac
+              jq -c --arg eco "$eco" --arg family "$family" --arg base "$base" --argjson n "$n" --arg filter "${REPOS:-}" '
+                ($filter | split(",") | map(select(. != ""))) as $f
+                | .repos[]
+                | . as $r
+                | select(($f | length) == 0 or any($f[]; . == $r.name or . == $r.dir))
+                | range(1; $n + 1) as $k
+                | {eco: $eco, family: $family, base: $base, name: $r.name, dir: $r.dir, remote: $r.remote, r: $r.r,
+                   toolchain: (($r.toolchain // {})
+                     + (if $r.jdk then {jdk: $r.jdk} else {} end)
+                     + (if $r.runner then {runner: $r.runner} else {} end)),
+                   shard: $k, shards: $n}
+              ' "$f"
+            done
+          )
+          matrix=$(printf '%s\n' "$entries" | jq -cs '{include: .}')
+          count=$(jq '.include | length' <<<"$matrix")
+          if [ "$count" -eq 0 ]; then
+            echo "::error::no repository selected (ecosystems '$ecos', repos '${REPOS:-}')"
+            exit 1
+          fi
+          echo "$count job(s)"
+          jq -r '.include[] | "\(.eco) \(.name) \(.shard)/\(.shards)"' <<<"$matrix"
+          echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+
+  eval:
+    name: ${{ matrix.eco }} ${{ matrix.name }} ${{ matrix.shard }}/${{ matrix.shards }}
+    needs: [build, plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      BGRAPH_DART_IMAGE: native
+      SBT_OPTS: -Xmx3g
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bgraph-eval
+          path: ${{ runner.temp }}/bgraph-eval-bin
+
+      # ---- toolchains (one block per ecosystem, keyed on matrix.eco) ----
+      - name: Elixir toolchain
+        if: matrix.eco == 'elixir'
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: ${{ matrix.toolchain.otp }}
+          elixir-version: ${{ matrix.toolchain.elixir }}
+      - name: Elixir dependency cache
+        if: matrix.eco == 'elixir'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.hex/packages
+            ~/.cache/rebar3
+          key: t2-elixir-${{ matrix.dir }}-${{ matrix.r }}-${{ matrix.toolchain.elixir }}
+          restore-keys: t2-elixir-${{ matrix.dir }}-
+      - name: Zig toolchain
+        if: matrix.eco == 'zig'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ matrix.toolchain.zig }}
+          cache-key: t2-${{ matrix.dir }}
+      - name: JDK ${{ matrix.toolchain.jdk }}
+        if: matrix.eco == 'scala'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.toolchain.jdk }}
+      - name: sbt launcher
+        if: matrix.eco == 'scala' && matrix.toolchain.runner == 'sbt'
+        uses: sbt/setup-sbt@20cf087132cf939c160f0e53f87ba33634003e3e # v1.5.16
+      - name: JVM dependency cache
+        if: matrix.eco == 'scala'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+            ~/.cache/mill
+          key: t2-scala-${{ matrix.dir }}-${{ matrix.r }}
+          restore-keys: t2-scala-${{ matrix.dir }}-
+      - name: Rust toolchain
+        if: matrix.eco == 'rust-dyn'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - name: Cargo cache
+        if: matrix.eco == 'rust-dyn'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: t2-rust-dyn-${{ matrix.dir }}-${{ matrix.r }}
+          restore-keys: t2-rust-dyn-${{ matrix.dir }}-
+      # Flutter's SDK brings its own dart, which also runs the pure-Dart packages.
+      - name: Flutter and Dart
+        if: matrix.eco == 'dart-dyn'
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          cache: true
+      - name: Pub cache
+        if: matrix.eco == 'dart-dyn'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: t2-dart-dyn-${{ matrix.dir }}-${{ matrix.r }}
+          restore-keys: t2-dart-dyn-${{ matrix.dir }}-
+
+      # Full clones: the dynamic-layer evaluation clones from this checkout and its guard rate walks 300 commits of history.
+      - name: Clone ${{ matrix.name }} at R
+        env:
+          REMOTE: ${{ matrix.remote }}
+          R: ${{ matrix.r }}
+          DIR: ${{ matrix.dir }}
+        run: |
+          set -euo pipefail
+          T2_DIR=$RUNNER_TEMP/t2
+          mkdir -p "$T2_DIR"
+          git -c core.autocrlf=false clone --quiet --no-checkout "$REMOTE" "$T2_DIR/$DIR"
+          git -C "$T2_DIR/$DIR" config core.autocrlf false
+          git -C "$T2_DIR/$DIR" checkout --quiet --detach "$R"
+          git -C "$T2_DIR/$DIR" log -1 --format='%H %cs %s'
+      # Public artifact repositories rate-limit (HTTP 429) now and then: fetch the build tool before the baseline needs it.
+      - name: Warm up the build tool
+        if: matrix.eco == 'scala'
+        env:
+          DIR: ${{ matrix.dir }}
+          RUNNER: ${{ matrix.toolchain.runner }}
+        run: |
+          set -uo pipefail
+          cd "$RUNNER_TEMP/t2/$DIR"
+          for i in 1 2 3 4 5; do
+            case "$RUNNER" in
+              sbt) timeout 900 sbt -batch about </dev/null && exit 0 ;;
+              mill) timeout 900 ./mill -i --version </dev/null && exit 0 ;;
+              *) exit 0 ;;
+            esac
+            echo "::warning::warm-up attempt $i failed; retrying in $((i * 30))s"
+            sleep $((i * 30))
+          done
+          echo "::warning::warm-up failed 5 times; the baseline will retry the download"
+
+      - name: T2 shard ${{ matrix.shard }}/${{ matrix.shards }}
+        id: t2
+        env:
+          ECO: ${{ matrix.eco }}
+          BASE: ${{ matrix.base }}
+          NAME: ${{ matrix.name }}
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+        run: |
+          set -uo pipefail
+          T2_DIR=$RUNNER_TEMP/t2
+          bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
+          chmod +x "$bin"
+          # The dynamic-layer families build the static oracle of their own manifest, unsharded.
+          shard=(--shard "$SHARD")
+          [ "${{ matrix.family }}" = dyn ] && shard=()
+          "$bin" t2 --ecosystem "$BASE" --dir "$T2_DIR" --manifest "evalkit/manifest/t2-$ECO.json" --repos "$NAME" \
+            "${shard[@]}" --run-tests --budget 200m --out "$T2_DIR/out"
+          code=$?
+          echo "code=$code" >>"$GITHUB_OUTPUT"
+          {
+            echo "### $ECO $NAME shard $SHARD: static T2 (exit $code)"
+            sed -n '/^## By repo/,/^## /p' "$T2_DIR/out/t2.md" 2>/dev/null | head -n 6 || true
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: Dynamic layer (record, hybrid T2, guard rate)
+        id: dyn
+        if: matrix.family == 'dyn'
+        env:
+          ECO: ${{ matrix.eco }}
+          BASE: ${{ matrix.base }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -uo pipefail
+          T2_DIR=$RUNNER_TEMP/t2
+          bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
+          man="evalkit/manifest/t2-$ECO.json"
+          "$bin" "${BASE}dyn" t2 --t2 "$T2_DIR" --manifest "$man" --work "$RUNNER_TEMP/dyn" --repos "$NAME" \
+            --out "$RUNNER_TEMP/dyn-result/t2"
+          code=$?
+          "$bin" "${BASE}dyn" guard --t2 "$T2_DIR" --manifest "$man" --work "$RUNNER_TEMP/dyn" --repos "$NAME" \
+            --out "$RUNNER_TEMP/dyn-result/guard"
+          gcode=$?
+          echo "code=$code" >>"$GITHUB_OUTPUT"
+          echo "guard=$gcode" >>"$GITHUB_OUTPUT"
+          {
+            echo "### $ECO $NAME: dynamic layer (t2 exit $code, guard exit $gcode)"
+            cat "$RUNNER_TEMP/dyn-result/t2/t2.md" 2>/dev/null || true
+            cat "$RUNNER_TEMP/dyn-result/guard/guard.md" 2>/dev/null || true
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit 0
+      - name: Collect results
+        if: always()
+        run: |
+          T2_DIR=$RUNNER_TEMP/t2
+          mkdir -p "$RUNNER_TEMP/t2-result" "$RUNNER_TEMP/dyn-result"
+          cp -r "$T2_DIR/out" "$RUNNER_TEMP/t2-result/" 2>/dev/null || true
+          cp "$T2_DIR"/oracle.jsonl "$T2_DIR"/baseline-*.json "$T2_DIR"/mutants-*.json "$RUNNER_TEMP/t2-result/" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: t2-${{ matrix.eco }}-${{ matrix.dir }}-${{ matrix.shard }}of${{ matrix.shards }}
+          path: ${{ runner.temp }}/t2-result/
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.family == 'dyn'
+        with:
+          name: dyn-${{ matrix.base }}-${{ matrix.dir }}
+          path: ${{ runner.temp }}/dyn-result/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Job verdict
+        if: steps.t2.outputs.code != '0' || (matrix.family == 'dyn' && (steps.dyn.outputs.code != '0' || steps.dyn.outputs.guard != '0'))
+        env:
+          CODE: ${{ steps.t2.outputs.code }}
+          DYN: ${{ steps.dyn.outputs.code }}
+          GUARD: ${{ steps.dyn.outputs.guard }}
+        run: |
+          echo "::error::static t2 exit '$CODE' (1 = safety violation, 2 = the run failed); dynamic t2 exit '$DYN' (3 = the layer dropped a red test, 1 = errors); guard exit '$GUARD'"
+          exit 1
+
+  report:
+    name: report
+    needs: [build, plan, eval]
+    if: always() && needs.plan.result == 'success' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bgraph-eval
+          path: ${{ runner.temp }}/bgraph-eval-bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: t2-*
+          path: ${{ runner.temp }}/shards
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dyn-*
+          path: ${{ runner.temp }}/dyn
+      - name: Merge and judge
+        run: |
+          set -uo pipefail
+          bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
+          chmod +x "$bin"
+          fail=0
+          echo "## Static T2 (every ecosystem, shards merged)" >>"$GITHUB_STEP_SUMMARY"
+          "$bin" t2-merge --out "$RUNNER_TEMP/merged" "$RUNNER_TEMP/shards"
+          code=$?
+          cat "$RUNNER_TEMP/merged/summary.md" >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no merged summary (exit $code)" >>"$GITHUB_STEP_SUMMARY"
+          case $code in
+            0) ;;
+            1) echo "::error::T2 safety violation: a mutant killed by the full suite is missed by bgraph's selection"; fail=1 ;;
+            3) echo "::error::T2 evidence is missing for at least one repository (see the summary)"; fail=1 ;;
+            *) echo "::error::bgraph-eval t2-merge failed (exit $code)"; fail=1 ;;
+          esac
+          for base in rust dart; do
+            files=$(find "$RUNNER_TEMP/dyn" -path "*/dyn-$base-*/t2/t2.json" 2>/dev/null | sort | paste -sd, -)
+            [ -n "$files" ] || continue
+            echo "## ${base} dynamic layer: hybrid T2" >>"$GITHUB_STEP_SUMMARY"
+            "$bin" "${base}dyn" t2 --render --from "$files" --out "$RUNNER_TEMP/merged/dyn-$base" >>"$GITHUB_STEP_SUMMARY"
+            code=$?
+            case $code in
+              0) ;;
+              3) echo "::error::$base dynamic layer: a test the full suite turned red was narrowed away"; fail=1 ;;
+              *) echo "::error::$base dynamic layer: render failed (exit $code)"; fail=1 ;;
+            esac
+            echo "## ${base} dynamic layer: guard rate" >>"$GITHUB_STEP_SUMMARY"
+            found=0
+            for g in $(find "$RUNNER_TEMP/dyn" -path "*/dyn-$base-*/guard/guard.md" | sort); do
+              cat "$g" >>"$GITHUB_STEP_SUMMARY"
+              found=1
+            done
+            [ "$found" = 1 ] || echo "no guard report" >>"$GITHUB_STEP_SUMMARY"
+          done
+          exit $fail
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: t2-merged
+          path: ${{ runner.temp }}/merged/
+          if-no-files-found: ignore
+          retention-days: 30

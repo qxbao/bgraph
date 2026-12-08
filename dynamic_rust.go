@@ -3,6 +3,9 @@ package bgraph
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -43,13 +46,18 @@ func (ix *Index) rustProbe(ctx context.Context, rf *rules.File, extra []string) 
 	return exe, p, nil
 }
 
-// rustFingerprint is the Rust environment fingerprint at selection time (no extra build arguments: runner_args are mixed in by rekey).
-func (ix *Index) rustFingerprint(ctx context.Context, rf *rules.File) (string, error) {
+// rustFingerprint is the Rust environment fingerprint at selection time for tree t (no extra build arguments: runner_args are
+// mixed in by rekey).
+func (ix *Index) rustFingerprint(ctx context.Context, rf *rules.File, t tree.Tree) (string, error) {
 	_, p, err := ix.rustProbe(ctx, rf, nil)
 	if err != nil {
 		return "", err
 	}
-	return rustdyn.Fingerprint(p, nil, nil), nil
+	locks, err := rustdyn.LockFiles(ix.repo.Root, t)
+	if err != nil {
+		return "", err
+	}
+	return rustdyn.Fingerprint(p, nil, nil, locks), nil
 }
 
 // applyRustTests runs the Rust dynamic layer on a selection: a selected narrowable Cargo target (lib, bin, integration test)
@@ -94,7 +102,7 @@ func (ix *Index) applyRustTests(ctx context.Context, in selector.Input, res sele
 	if len(recs) == 0 {
 		return rustSkip(sel, res.UnitEco, "no records (run `bgraph record --eco rust`)")
 	}
-	env, err := ix.rustFingerprint(ctx, in.Rules)
+	env, err := ix.rustFingerprint(ctx, in.Rules, in.BaseTree)
 	if err != nil {
 		return rustSkip(sel, res.UnitEco, "environment fingerprint: "+err.Error())
 	}
@@ -184,7 +192,27 @@ func (ix *Index) recordRust(ctx context.Context, opt RecordOptions, rf *rules.Fi
 	if why := rustdyn.CheckRustflags(ix.repo.Root, opt.runEnv(), opt.buildArgs(), probe.Host); why != "" {
 		return nil, nil, fmt.Errorf("rust: %w: %s", errEcoUnavailable, why)
 	}
-	env := mixEnv(rustdyn.Fingerprint(baseProbe, opt.BuildArgs, opt.Env), opt.runnerKey)
+	// cargo resolves a missing Cargo.lock on the first build anyway: resolve it before the fingerprint pins its content.
+	// One run resolves a whole workspace, so look again after each.
+	for tried := map[string]bool{}; ; {
+		un := slices.DeleteFunc(rustdyn.Unpinned(ix.repo.Root, wt), func(m string) bool { return tried[m] })
+		if len(un) == 0 {
+			break
+		}
+		m := un[0]
+		tried[m] = true
+		cmd := exec.CommandContext(ctx, exe, "generate-lockfile", "--manifest-path", filepath.Join(ix.repo.Root, filepath.FromSlash(m)))
+		cmd.Dir = ix.repo.Root
+		cmd.Env = append(os.Environ(), opt.runEnv()...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return nil, nil, fmt.Errorf("rust: %w: %s: cargo generate-lockfile: %v: %s", errEcoUnavailable, m, err, strings.TrimSpace(string(out)))
+		}
+	}
+	locks, err := rustdyn.LockFiles(ix.repo.Root, wt)
+	if err != nil {
+		return nil, nil, fmt.Errorf("rust: %w: %w", errEcoUnavailable, err)
+	}
+	env := mixEnv(rustdyn.Fingerprint(baseProbe, opt.BuildArgs, opt.Env, locks), opt.runnerKey)
 	var current map[string]bool
 	if opt.Resume {
 		current = rustdyn.Current(ix.resumeRecords(opt, rustdyn.Eco), env, wt)

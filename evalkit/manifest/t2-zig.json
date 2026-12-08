@@ -1,0 +1,43 @@
+{
+ "version": 1,
+ "ts": "",
+ "notes": "Zig T2 (`bgraph-eval t2 --ecosystem zig`), run on GitHub Actions by .github/workflows/verify-eval.yml (ubuntu-latest, Zig from `toolchain` via mlugg/setup-zig). Checkouts are clones detached at R. `zig build --fetch` runs once at R; the test steps are the `steps` listed here or every step whose name starts with \"test\" in `zig build -l`. Every mutant runs each test step alone (`zig build <step> --summary none`); a `file.zig:L:C: error:` makes it nocompile (Zig only analyses code a test reaches). The unit is \"<project dir>#<step>\"; since steps aggregate, a mutant is missed only when no red step is selected. `mutants` = killed mutants aimed at, `tries` = mutants generated at most; both are split over the CI shards.",
+ "repos": [
+  {
+   "name": "Hejsil/zig-clap",
+   "dir": "zig-clap",
+   "eco": "zig",
+   "remote": "https://github.com/Hejsil/zig-clap.git",
+   "r": "5289e0753cd274d65344bef1c114284c633536ea",
+   "covers": "library (0.11.0): clap.zig root module with clap/*.zig submodules, inline tests; `test` runs them in every optimize mode",
+   "toolchain": {"zig": "0.15.2"},
+   "mutants": 20,
+   "tries": 60,
+   "seed": "t2-zig-v1"
+  },
+  {
+   "name": "Hejsil/mecha",
+   "dir": "mecha",
+   "eco": "zig",
+   "remote": "https://github.com/Hejsil/mecha.git",
+   "r": "f97291530b66888bf47fd82e5b5cfd07146e6bcc",
+   "covers": "library (0.12.0): parser combinators, one test artifact per test file",
+   "toolchain": {"zig": "0.15.2"},
+   "mutants": 20,
+   "tries": 60,
+   "seed": "t2-zig-v1"
+  },
+  {
+   "name": "kubkon/zig-yaml",
+   "dir": "zig-yaml",
+   "eco": "zig",
+   "remote": "https://github.com/kubkon/zig-yaml.git",
+   "r": "5d16badfb0fa7065b999d344ec9fcd1e94cf8530",
+   "covers": "library (0.2.0): tokenizer, parser and typed decoding in src/, library unit tests plus the test/test.zig end-to-end suite under one `test` step",
+   "toolchain": {"zig": "0.15.2"},
+   "mutants": 20,
+   "tries": 60,
+   "seed": "t2-zig-v1"
+  }
+ ]
+}
