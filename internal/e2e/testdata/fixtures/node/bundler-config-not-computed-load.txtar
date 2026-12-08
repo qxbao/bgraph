@@ -1,0 +1,20 @@
+A runner config imports vite to configure it, not to load code: every test depends on the config, so treating that import as
+a computed load would select every test on any change.
+-- base/package.json --
+{"name":"app","devDependencies":{"vitest":"^3.0.0","vite":"^7.0.0"}}
+-- base/vite.config.ts --
+import { defineConfig } from 'vite'
+export default defineConfig({})
+-- base/src/a.ts --
+export const a = 1
+-- base/src/a.test.ts --
+import { a } from './a'
+-- base/src/b.ts --
+export const b = 1
+-- base/src/b.test.ts --
+import { b } from './b'
+-- head/src/a.ts --
+export const a = 2
+-- want --
+select src/a.test.ts
+noselect src/b.test.ts
