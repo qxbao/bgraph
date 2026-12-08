@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qxbao/bgraph"
@@ -162,18 +163,31 @@ func killTree(cmd *exec.Cmd) {
 var pipeWaitDelay = time.Minute // a variable for tests
 
 // runProc runs name args in dir in its own process group (unix); on timeout or cancellation it kills the whole group (the
-// tree on Windows). Returns stdout and the stderr tail.
+// tree on Windows). Returns stdout and the stderr tail. Like runGroup, on Linux it kills the group when its resident memory
+// exceeds memLimitBytes, and it kills the group once stdout passes maxProcStdout: both count as timed out (err is
+// errMemoryLimit or errOutputLimit), since a mutant that allocates or prints without bound would otherwise take the whole CI
+// runner down.
 func runProc(ctx context.Context, dir string, env []string, timeout time.Duration, name string, args ...string) (stdout string, tail string, timedOut bool, err error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	var limitHit atomic.Value // error
+	kill := func(why error) {
+		if limitHit.CompareAndSwap(nil, why) {
+			killGroup(cmd)
+		}
+	}
+	out := &capBuffer{max: maxProcStdout, over: func() { kill(errOutputLimit) }}
+	errb := &tailBuffer{max: 64 << 10}
+	cmd.Stdout, cmd.Stderr = out, errb
 	cmd.WaitDelay = pipeWaitDelay
 	setProcGroup(cmd)
 	if err = cmd.Start(); err != nil {
 		return "", "", false, err
 	}
+	limit := memLimitBytes()
+	stopWatch := watchGroupMemory(cmd.Process.Pid, limit, func() { kill(errMemoryLimit) })
+	defer stopWatch()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	t := time.NewTimer(timeout)
@@ -195,6 +209,10 @@ func runProc(ctx context.Context, dir string, env []string, timeout time.Duratio
 	tail = errb.String()
 	if len(tail) > 1500 {
 		tail = tail[len(tail)-1500:]
+	}
+	if why, _ := limitHit.Load().(error); why != nil {
+		fmt.Fprintf(os.Stderr, "bgraph-eval: %s %s in %s: %v (memory limit %d MiB, stdout limit %d MiB)\n", name, strings.Join(args, " "), dir, why, limit>>20, maxProcStdout>>20)
+		return out.String(), tail + fmt.Sprintf("\nbgraph-eval: %v", why), true, why
 	}
 	return out.String(), tail, timedOut, err
 }
