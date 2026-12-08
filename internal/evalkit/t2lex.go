@@ -53,8 +53,7 @@ func tokenCands(src []byte, code []bool, ops, words map[string][2]string, noBefo
 		for j < n && code[j] && !lexSpace(src[j]) {
 			j++
 		}
-		run := string(src[i:j])
-		if rep, ok := ops[run]; ok && i > 0 && lexSpace(src[i-1]) && code[i-1] && j < n && lexSpace(src[j]) && code[j] {
+		if rep, ok := ops[string(src[i:j])]; ok && i > 0 && lexSpace(src[i-1]) && code[i-1] && j < n && lexSpace(src[j]) && code[j] {
 			out = append(out, rustCand{Start: i, End: j, Repl: rep[0], Op: rep[1]})
 		}
 		// keywords inside the run
@@ -67,8 +66,7 @@ func tokenCands(src []byte, code []bool, ops, words map[string][2]string, noBefo
 			for e < j && lexIdentByte(src[e]) {
 				e++
 			}
-			w := string(src[k:e])
-			if rep, ok := words[w]; ok && (k == 0 || !containsByte(noBefore, src[k-1]) && !lexIdentByte(src[k-1])) &&
+			if rep, ok := words[string(src[k:e])]; ok && (k == 0 || !containsByte(noBefore, src[k-1]) && !lexIdentByte(src[k-1])) &&
 				(e == n || !containsByte(noAfter, src[e]) && !lexIdentByte(src[e])) {
 				out = append(out, rustCand{Start: k, End: e, Repl: rep[0], Op: rep[1]})
 			}
