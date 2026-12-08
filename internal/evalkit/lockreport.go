@@ -106,14 +106,17 @@ func LockSummary(r LockResult) string {
 		status = "INCOMPLETE"
 	}
 	fmt.Fprintf(&b, "## Lockfile replay: %s\n\n", status)
-	b.WriteString("| repo | lockfiles | commits found | replayed | selects all | not all, not run | no installed change | oracle run | errors | violations | median selected/units (not all) |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| repo | lockfiles | commits found | replayed | selects all | not all, not run | selects nothing, not run | no installed change | oracle run | errors | graph problems | violations | median selected/units (not all) |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, rr := range r.Repos {
 		st := map[string]int{}
 		var ratios []float64
-		viol := 0
+		viol, graph := 0, 0
 		for _, c := range rr.Cases {
 			st[c.Status]++
+			if len(c.Graph) > 0 {
+				graph++
+			}
 			viol += len(c.Missed)
 			if c.Status != "all" && c.Status != "error" && c.Units > 0 {
 				ratios = append(ratios, float64(c.Selected)/float64(c.Units))
@@ -128,8 +131,8 @@ func LockSummary(r LockResult) string {
 		if rr.Error != "" {
 			errs += " (" + rr.Error + ")"
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n", rr.Repo.Name, strings.Join(rr.Repo.Lockfiles, ", "),
-			rr.Found, len(rr.Cases), st["all"], st["static"], st["unchanged"], st["checked"], errs, viol, med)
+		fmt.Fprintf(&b, "| %s | %s | %d | %d | %d | %d | %d | %d | %d | %s | %d | %d | %s |\n", rr.Repo.Name, strings.Join(rr.Repo.Lockfiles, ", "),
+			rr.Found, len(rr.Cases), st["all"], st["static"], st["none"], st["unchanged"], st["checked"], errs, graph, viol, med)
 	}
 	return b.String()
 }
@@ -140,21 +143,25 @@ func LockDetails(r LockResult) string {
 	for _, rr := range r.Repos {
 		var rows []LockCase
 		for _, c := range rr.Cases {
-			if c.Status != "all" {
+			if c.Status != "all" || len(c.Graph) > 0 {
 				rows = append(rows, c)
 			}
 		}
 		if len(rows) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "\n### %s\n\n| commit | subject | status | selected/units | changed packages | red | missed | detail |\n|---|---|---|---|---|---|---|---|\n", rr.Repo.Name)
+		fmt.Fprintf(&b, "\n### %s\n\n| commit | subject | status | selected/units | widenings | changed packages | red | missed | detail |\n|---|---|---|---|---|---|---|---|---|\n", rr.Repo.Name)
 		for _, c := range rows {
 			changed := strings.Join(c.Changed, " ")
 			if len(c.Changed) > 8 {
 				changed = strings.Join(c.Changed[:8], " ") + fmt.Sprintf(" (+%d)", len(c.Changed)-8)
 			}
-			fmt.Fprintf(&b, "| %.10s | %s | %s | %d/%d | %s | %d | %s | %s |\n", c.Commit, mdCell(c.Subject, 60), c.Status, c.Selected, c.Units,
-				changed, len(c.Red), strings.Join(c.Missed, " "), mdCell(c.Detail, 120))
+			detail := c.Detail
+			if len(c.Graph) > 0 {
+				detail = strings.TrimPrefix(detail+"; graph: "+strings.Join(c.Graph, "; "), "; ")
+			}
+			fmt.Fprintf(&b, "| %.10s | %s | %s | %d/%d | %s | %s | %d | %s | %s |\n", c.Commit, mdCell(c.Subject, 60), c.Status, c.Selected, c.Units,
+				mdCell(strings.Join(c.Widenings, " "), 160), changed, len(c.Red), strings.Join(c.Missed, " "), mdCell(detail, 200))
 		}
 	}
 	return b.String()

@@ -84,8 +84,8 @@ type LockCase struct {
 	Scope     string   `json:"scope,omitempty"`
 	Selected  int      `json:"selected"`
 	Units     int      `json:"units"`
-	// Status: all (the selection holds every unit: safe) | static (not all, oracle not run) | unchanged (no installed package
-	// differs) | checked (oracle run) | error
+	// Status: all (the selection holds every unit: safe) | static (not all, oracle not run) | none (nothing selected, oracle
+	// not run) | unchanged (no installed package differs) | checked (oracle run) | error
 	Status   string   `json:"status"`
 	Changed  []string `json:"changed,omitempty"`  // installed packages that differ between P and C
 	Poisoned int      `json:"poisoned,omitempty"` // source files poisoned
@@ -94,8 +94,11 @@ type LockCase struct {
 	Missed   []string `json:"missed,omitempty"`   // red test files outside the selection: violations
 	Broken   []string `json:"broken,omitempty"`   // test files already red at C without the poison (excluded)
 	Flaky    []string `json:"flaky,omitempty"`    // missed files that did not pass a second clean run (not counted)
-	Detail   string   `json:"detail,omitempty"`
-	Ms       int64    `json:"ms"`
+	// Widenings are the selection's distinct tier:reason pairs; Graph the LockGraphCheck problems of the changed lockfiles.
+	Widenings []string `json:"widenings,omitempty"`
+	Graph     []string `json:"graph,omitempty"`
+	Detail    string   `json:"detail,omitempty"`
+	Ms        int64    `json:"ms"`
 }
 
 // LockRepoResult is the replay of one repository (one shard of it).
@@ -233,12 +236,36 @@ func (r LockRepo) replayCommit(ctx context.Context, cfg *LockConfig, ix *bgraph.
 	lc.Scope = string(sel.Scope)
 	lc.Selected = len(sel.Tests)
 	lc.Units = sel.IndexStats["units"]
+	seen := map[string]bool{}
+	for _, w := range sel.Widening {
+		k := string(w.Tier) + ":" + w.Reason
+		if !seen[k] {
+			seen[k] = true
+			lc.Widenings = append(lc.Widenings, k)
+		}
+	}
+	sort.Strings(lc.Widenings)
+	if LockGraphCheck != nil {
+		for _, f := range lc.Lockfiles {
+			if b, err := git(ctx, root, "cat-file", "blob", c.sha+":"+f); err == nil {
+				if msg := LockGraphCheck(f, []byte(b)); msg != "" {
+					lc.Graph = append(lc.Graph, f+": "+msg)
+				}
+			}
+		}
+	}
 	if sel.Scope == model.TierFull || (lc.Units > 0 && lc.Selected >= lc.Units) {
 		lc.Status = "all"
 		return lc
 	}
-	if !cfg.RunTests {
+	if !cfg.RunTests || ad == nil {
 		lc.Status = "static"
+		if lc.Selected == 0 {
+			lc.Status = "none" // a lockfile commit selecting nothing: review by hand without an oracle
+		}
+		if ad == nil {
+			lc.Detail = "no oracle for this ecosystem (static check only)"
+		}
 		return lc
 	}
 	fail := func(stage string, err error) LockCase {
@@ -399,11 +426,19 @@ type lockAdapter interface {
 func lockAdapterFor(r LockRepo, cfg *LockConfig) lockAdapter {
 	t2 := &T2Config{Dir: cfg.Dir, Out: cfg.Out, Log: cfg.Log}
 	root := filepath.Join(cfg.Dir, r.Dir)
-	if r.Eco == "python" {
+	switch r.Eco {
+	case "python":
 		return &pyLock{r: r, cfg: t2, root: root}
+	case "":
+		return &nodeLock{r: r, cfg: t2, root: root}
 	}
-	return &nodeLock{r: r, cfg: t2, root: root}
+	return nil // static check only (selections, widenings, LockGraphCheck)
 }
+
+// LockGraphCheck, when set, checks a lockfile blob a replayed commit changed (path relative to the repository) and returns a
+// problem ("" when none): e.g. packages no project reaches, so that a change to them would select nothing. Parse errors are
+// reported too (bgraph falls back to L0 on them, which the selection shows).
+var LockGraphCheck func(path string, data []byte) string
 
 func runInstall(ctx context.Context, root string, env []string, cmd string) error {
 	if cmd == "" {

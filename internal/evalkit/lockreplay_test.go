@@ -130,7 +130,7 @@ func TestMergeLockAndSummary(t *testing.T) {
 		t.Fatalf("merged: %+v", m)
 	}
 	s := LockSummary(m)
-	if !strings.Contains(s, "FAIL") || !strings.Contains(s, "| o/r | yarn.lock | 3 | 3 | 1 | 0 | 1 | 1 | 0 | 1 | 0.250 |") {
+	if !strings.Contains(s, "FAIL") || !strings.Contains(s, "| o/r | yarn.lock | 3 | 3 | 1 | 0 | 0 | 1 | 1 | 0 | 0 | 1 | 0.250 |") {
 		t.Errorf("summary:\n%s", s)
 	}
 	if len(LockIncomplete(LockResult{Repos: []LockRepoResult{{Repo: repo}}})) != 1 {
@@ -155,7 +155,7 @@ func TestLockManifests(t *testing.T) {
 			if eco == "" {
 				eco = "node"
 			}
-			if eco != base || len(r.R) != 40 || r.Dir == "" || r.Remote == "" || len(r.Lockfiles) == 0 || r.Commits <= 0 || r.Toolchain["install"] == "" {
+			if eco != base || len(r.R) != 40 || r.Dir == "" || r.Remote == "" || len(r.Lockfiles) == 0 || r.Commits <= 0 || ((eco == "node" || eco == "python") && r.Toolchain["install"] == "") {
 				t.Errorf("%s: bad repo entry %s", f, r.Name)
 			}
 			if eco == "python" && (r.Venv == "" || r.Toolchain["python"] == "") {

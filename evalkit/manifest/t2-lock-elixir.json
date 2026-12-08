@@ -1,0 +1,26 @@
+{
+ "version": 1,
+ "notes": "Lockfile replay, static only (docs/evaluation.md, \"Lockfile replay\"): no oracle for this ecosystem yet. Every replayed lockfile commit records its selection and widenings; one selecting nothing is listed for review, and on the verify branch the changed lockfile is parsed and checked for packages no project reaches.",
+ "repos": [
+  {
+   "name": "elixir-lsp/elixir-ls",
+   "dir": "elixir-ls",
+   "eco": "elixir",
+   "remote": "https://github.com/elixir-lsp/elixir-ls.git",
+   "r": "c299a430b413fd4d740e6ef1c03db16c8587d3ec",
+   "covers": "Umbrella (apps/language_server, debug_adapter, elixir_ls_utils) with one mix.lock.",
+   "lockfiles": ["mix.lock"],
+   "commits": 60
+  },
+  {
+   "name": "firezone/firezone",
+   "dir": "firezone",
+   "eco": "elixir",
+   "remote": "https://github.com/firezone/firezone.git",
+   "r": "0586bafd7def899a2858ec6c2d2935f24e8e279a",
+   "covers": "Umbrella under elixir/ (apps/*) with one mix.lock.",
+   "lockfiles": ["elixir/mix.lock"],
+   "commits": 60
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "version": 1,
+ "notes": "Lockfile replay, static only (docs/evaluation.md, \"Lockfile replay\"): no oracle for this ecosystem yet. Every replayed lockfile commit records its selection and widenings; one selecting nothing is listed for review, and on the verify branch the changed lockfile is parsed and checked for packages no project reaches.",
+ "repos": [
+  {
+   "name": "bitwarden/server",
+   "dir": "bitwarden-server",
+   "eco": "dotnet",
+   "remote": "https://github.com/bitwarden/server.git",
+   "r": "9d80643f60c0e5f2d5390186d659b49ec58ab48e",
+   "covers": "One packages.lock.json per project (src, test, util), ProjectReference chains between them.",
+   "lockfiles": [":(glob)**/packages.lock.json"],
+   "commits": 60
+  }
+ ]
+}
