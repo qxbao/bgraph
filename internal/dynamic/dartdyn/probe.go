@@ -248,6 +248,7 @@ type PackageConfig struct {
 	ConfigVersion int            `json:"configVersion"`
 	Packages      []PackageEntry `json:"packages"`
 	byName        map[string]*PackageEntry
+	sdkPins       map[string]string // sdkPinnedPackages -> exact version the Flutter SDK resolves
 }
 
 // LoadPackageConfig finds and reads .dart_tool/package_config.json for pkgDir, walking ancestors up to root (pub workspaces).
@@ -310,6 +311,7 @@ func parsePackageConfig(file string, b []byte) (*PackageConfig, error) {
 		e.libDir = libDir
 		pc.byName[e.Name] = e
 	}
+	pc.sdkPins = flutterSDKPins(&pc)
 	return &pc, nil
 }
 
@@ -459,9 +461,10 @@ var frameworkPackages = map[string]bool{
 }
 
 // FrameworkPackage reports whether package name resolves to the Flutter SDK's own copy of a framework package (not a path or
-// pub cache package that merely uses the name).
+// pub cache package that merely uses the name), or to the pub.dev copy of an SDK-pinned package in the exact version the
+// SDK resolves.
 func (pc *PackageConfig) FrameworkPackage(name string) bool {
-	if pc == nil || !frameworkPackages[name] {
+	if pc == nil || !frameworkPackages[name] && !sdkPinnedPackages[name] {
 		return false
 	}
 	e := pc.byName[name]
@@ -472,7 +475,88 @@ func (pc *PackageConfig) FrameworkPackage(name string) bool {
 	if ev, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = ev
 	}
-	return flutterSDKPackageDir(name, strings.Split(strings.Trim(filepath.ToSlash(dir), "/"), "/"))
+	if frameworkPackages[name] {
+		return flutterSDKPackageDir(name, strings.Split(strings.Trim(filepath.ToSlash(dir), "/"), "/"))
+	}
+	// An SDK-pinned package: the pub.dev copy of exactly the version the Flutter SDK resolves.
+	want := pc.sdkPins[name]
+	parts := strings.Split(strings.Trim(filepath.ToSlash(dir), "/"), "/")
+	n := len(parts)
+	return want != "" && n >= 3 && parts[n-3] == "hosted" && (parts[n-2] == "pub.dev" || parts[n-2] == "pub.dartlang.org") &&
+		parts[n-1] == name+"-"+want
+}
+
+// flutterSDKPins returns the exact versions the Flutter SDK resolves for sdkPinnedPackages, read from the SDK's own lockfile
+// (<sdk>/pubspec.lock, a pub workspace since Flutter 3.29) or, for older SDKs, from the exact pins in
+// <sdk>/packages/flutter_test/pubspec.yaml. Only a hosted pub.dev entry counts. Nil when flutter_test is not the SDK's copy.
+func flutterSDKPins(pc *PackageConfig) map[string]string {
+	if !pc.FrameworkPackage("flutter_test") {
+		return nil
+	}
+	ftDir := pc.byName["flutter_test"].rootDir
+	if ev, err := filepath.EvalSymlinks(ftDir); err == nil {
+		ftDir = ev
+	}
+	pins := map[string]string{}
+	if b, err := os.ReadFile(filepath.Join(ftDir, "..", "..", "pubspec.lock")); err == nil {
+		var name, version, source, url string
+		flush := func() {
+			if sdkPinnedPackages[name] && source == "hosted" && (url == "https://pub.dev" || url == "https://pub.dartlang.org") {
+				pins[name] = version
+			}
+			name, version, source, url = "", "", "", ""
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+			trimmed := strings.TrimSpace(line)
+			indent := len(line) - len(strings.TrimLeft(line, " "))
+			key, val, _ := strings.Cut(trimmed, ":")
+			val = strings.Trim(strings.TrimSpace(val), `"'`)
+			switch {
+			case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+			case indent == 0:
+				flush()
+			case indent == 2:
+				flush()
+				name = key
+			case indent == 4 && key == "version":
+				version = val
+			case indent == 4 && key == "source":
+				source = val
+			case indent == 6 && key == "url":
+				url = val
+			}
+		}
+		flush()
+	}
+	if len(pins) > 0 {
+		return pins
+	}
+	b, err := os.ReadFile(filepath.Join(ftDir, "pubspec.yaml"))
+	if err != nil {
+		return nil
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
+		if !strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "   ") {
+			continue
+		}
+		key, val, ok := strings.Cut(strings.TrimSpace(line), ":")
+		val, _, _ = strings.Cut(val, "#")
+		val = strings.Trim(strings.TrimSpace(val), `"'`)
+		if ok && sdkPinnedPackages[key] && exactVersion.MatchString(val) {
+			pins[key] = val
+		}
+	}
+	return pins
+}
+
+var exactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$`)
+
+// sdkPinnedPackages are pub.dev packages flutter_test itself depends on, exempt from the transitive audit only in the exact
+// version the Flutter SDK resolves (see FrameworkPackage). leak_tracker imports dart:io for the process RSS and dart:isolate
+// for VM-service heap queries; it reads no repository file. Flutter's recommended test/flutter_test_config.dart imports
+// leak_tracker_flutter_testing, so without the exemption every record of such a repository is incomplete.
+var sdkPinnedPackages = map[string]bool{
+	"leak_tracker": true, "leak_tracker_flutter_testing": true, "leak_tracker_testing": true,
 }
 
 // Limits of dirDigest: a path dependency larger than this is refused rather than hashed on every selection.

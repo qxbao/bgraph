@@ -1901,7 +1901,7 @@ recorded `.dart` file in `deps`:
   `DefaultAssetBundle`, `matchesGoldenFile`, `goldenFileComparator`, `LocalFileComparator`);
 - imports an external `package:` URI outside the minimal test-harness allowlist (`package:test/test.dart`, `test/expect.dart`,
   `test/scaffolding.dart`, `flutter_test/flutter_test.dart`, `matcher/matcher.dart`, `checks/checks.dart`) and outside the
-  Flutter SDK's framework packages (below) that either cannot be resolved and audited transitively via
+  Flutter SDK's framework packages and the SDK-pinned leak tracker (below) that either cannot be resolved and audited transitively via
   `.dart_tool/package_config.json` or transitively reaches any of the unobserved constructs above;
 - produces an uncertain lexical scan.
 
@@ -1938,6 +1938,13 @@ narrowed.
   any other non-Dart file refuses narrowing (§14.2), a declared asset is a Flutter-assets edge that `WalkTainted` keeps, and
   repository code naming the asset or golden APIs is caught directly. `flutter_driver`, `integration_test` and
   `flutter_goldens` stay audited.
+- **SDK-pinned leak tracker**: `leak_tracker`, `leak_tracker_flutter_testing` and `leak_tracker_testing` are not audited
+  transitively when `package_config.json` resolves them to the pub.dev cache entry (`hosted/pub.dev/<name>-<version>`) of
+  exactly the version the Flutter SDK resolves (the SDK's workspace `pubspec.lock`, or the exact pins of
+  `packages/flutter_test/pubspec.yaml` on SDKs before the pub workspace). Flutter's recommended
+  `test/flutter_test_config.dart` imports `leak_tracker_flutter_testing`, so auditing it would mark every record of such a
+  repository incomplete; the leak tracker uses `dart:io` for the process RSS and `dart:isolate` for VM-service heap queries
+  and reads no repository file. Another version, another host or a path dependency is audited like any package.
 - **Line shifts for unexecuted code**: the line-shift rule checks executed lines only (`StackTrace` of code that ran), not
   source positions queried reflectively on uncalled code.
 - **Shared state across tests**: isolated per-file recording does not capture order-dependent state left behind when suites
