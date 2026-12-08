@@ -41,7 +41,10 @@ gh workflow run verify-eval.yml -R qxbao/bgraph --ref verify -f ecosystems=scala
 gh workflow run verify.yml -R qxbao/bgraph --ref verify -f ecosystems=dart
 ```
 
-Before pushing, run what CI runs locally (`gofmt`, `go vet ./...`, `go test ./...`): a red unit test wastes a 2-hour run.
+Before pushing (to `verify` or to a PR), run what the regular CI runs (`.github/workflows/ci.yml`): `gofmt -l .`,
+`go vet ./...` and `staticcheck ./...` for each of `GOOS=windows`, `linux` and `darwin`, then `go test ./...`. A red unit
+test wastes a 2-hour run, and a lint finding (staticcheck SA6001 in evaluation code) has failed a release PR on all three
+operating systems.
 
 ## 3. Wait without polling
 
