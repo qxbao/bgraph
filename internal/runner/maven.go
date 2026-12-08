@@ -58,16 +58,18 @@ func jvmCommands(tests []model.SelectedTest, opt Options) ([]Command, []string) 
 		}
 		groups[k] = append(groups[k], t)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if a.root != b.root {
-			return a.root < b.root
-		}
-		if a.kind != b.kind {
-			return a.kind < b.kind
-		}
-		return a.setup < b.setup
-	})
+	if !opt.failFast() {
+		sort.Slice(keys, func(i, j int) bool {
+			a, b := keys[i], keys[j]
+			if a.root != b.root {
+				return a.root < b.root
+			}
+			if a.kind != b.kind {
+				return a.kind < b.kind
+			}
+			return a.setup < b.setup
+		})
+	}
 	var cmds []Command
 	var notes []string
 	seen := map[string]bool{}
@@ -115,7 +117,7 @@ func mavenCommands(k jvmKey, tests []model.SelectedTest, opt Options) ([]Command
 		}
 		mods = append(mods, rel)
 	}
-	mods = dedupe(mods)
+	mods = dedupeOrder(mods, opt.failFast())
 	list := strings.Join(mods, ",")
 	size := argLen(base) + len("-pl  -am -DskipTests install") + len(list)
 	if whole || size > maxArgs(opt) {
@@ -147,7 +149,7 @@ func mavenCommands(k jvmKey, tests []model.SelectedTest, opt Options) ([]Command
 			}
 		}
 	}
-	plain, filtered = dedupe(plain), dedupe(filtered)
+	plain, filtered = dedupeOrder(plain, opt.failFast()), dedupeOrder(filtered, opt.failFast())
 	if len(plain) > 0 {
 		cmds = append(cmds, Command{Runner: jvm.RunnerMaven, Project: k.root, Argv: append(slices.Clone(base), "-pl", strings.Join(plain, ","), "verify"), Env: slices.Clone(env),
 			Note: "step 2 of 2: test the selected modules only (verify keeps Failsafe integration tests)"})

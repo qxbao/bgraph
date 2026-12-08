@@ -37,7 +37,7 @@ import (
 )
 
 // ScannerVersion: bump this string whenever scanner behavior changes (lexer, import recognition rules) to invalidate the durable cache.
-const ScannerVersion = "js-1+sfc-1+rs-3+py-2+go-4+php-5+rb-9+swift-6+cpp-3+dart-4+jvm-2+ex-2+zig-2"
+const ScannerVersion = "js-2+sfc-1+rs-3+py-2+go-4+php-5+rb-9+swift-6+cpp-3+dart-4+zig-2+ex-2+jvm-3"
 
 // Cache is a caching eco.Scanner, safe for concurrent use.
 type Cache struct {
@@ -140,8 +140,10 @@ func realForms(p string) []string {
 	}
 }
 
-// DefaultDir returns the repo's cache directory: $BGRAPH_CACHE_DIR/<first 16 hex of sha256(absolute path)> when
-// BGRAPH_CACHE_DIR is set, else os.UserCacheDir()/bgraph/<first 16 hex of sha256(absolute path)>.
+// DefaultDir returns the repo's cache directory: $BGRAPH_CACHE_DIR/<first 16 hex of sha256(canonical repo key)> when
+// BGRAPH_CACHE_DIR is set, else os.UserCacheDir()/bgraph/<first 16 hex of sha256(canonical repo key)>.
+// Linked git worktrees resolve to their shared git-common-dir so all worktrees reuse the same content-addressed
+// scan.sqlite and commit snapshots without spawning a git subprocess.
 // A BGRAPH_CACHE_DIR inside the repo is an error (ErrStateInRepo). The user cache directory is not checked: a repository
 // may hold the home directory (dotfiles), and the cache there is expected to be ignored.
 func DefaultDir(repoRoot string) (string, error) {
@@ -165,12 +167,93 @@ func DefaultDir(repoRoot string) (string, error) {
 		}
 		base = filepath.Join(u, "bgraph")
 	}
-	h := sha256.Sum256([]byte(abs))
+	key := cacheRootKey(abs)
+	h := sha256.Sum256([]byte(key))
 	dir := filepath.Join(base, hex.EncodeToString(h[:])[:16])
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	return dir, nil
+}
+
+// cacheRootKey maps repoRoot to a canonical identity key so a main checkout and all of its
+// linked git worktrees hash to the same cache directory.
+func cacheRootKey(absRoot string) string {
+	if common := gitCommonDir(absRoot); common != "" {
+		if real, err := filepath.EvalSymlinks(common); err == nil {
+			common = real
+		}
+		common = filepath.Clean(common)
+		if filepath.Base(common) == ".git" {
+			return filepath.Dir(common)
+		}
+		return common
+	}
+	if real, err := filepath.EvalSymlinks(absRoot); err == nil {
+		return filepath.Clean(real)
+	}
+	return filepath.Clean(absRoot)
+}
+
+// gitCommonDir resolves the shared Git common directory purely in Go by inspecting .git and
+// (for linked worktrees) the commondir file. Returns "" if absRoot is not a Git checkout or
+// its metadata is missing or malformed.
+func gitCommonDir(absRoot string) string {
+	dotGit := filepath.Join(absRoot, ".git")
+	info, err := os.Stat(dotGit)
+	if err != nil {
+		return ""
+	}
+	if info.IsDir() {
+		return dotGit
+	}
+	if !info.Mode().IsRegular() || info.Size() > 64*1024 {
+		return ""
+	}
+	raw, err := os.ReadFile(dotGit)
+	if err != nil {
+		return ""
+	}
+	line := firstLineTrimmed(string(raw))
+	rest, ok := strings.CutPrefix(line, "gitdir:")
+	if !ok {
+		return ""
+	}
+	gitDir := filepath.FromSlash(strings.TrimSpace(rest))
+	if gitDir == "" {
+		return ""
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(absRoot, gitDir)
+	}
+	gitDir = filepath.Clean(gitDir)
+	if st, err := os.Stat(gitDir); err != nil || !st.IsDir() {
+		return ""
+	}
+	commonFile := filepath.Join(gitDir, "commondir")
+	if cinfo, err := os.Stat(commonFile); err == nil && cinfo.Mode().IsRegular() && cinfo.Size() <= 64*1024 {
+		if craw, err := os.ReadFile(commonFile); err == nil {
+			if cl := firstLineTrimmed(string(craw)); cl != "" {
+				common := filepath.FromSlash(cl)
+				if !filepath.IsAbs(common) {
+					common = filepath.Join(gitDir, common)
+				}
+				common = filepath.Clean(common)
+				if st, err := os.Stat(common); err == nil && st.IsDir() {
+					return common
+				}
+			}
+		}
+	}
+	return gitDir
+}
+
+func firstLineTrimmed(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	return s
 }
 
 // Warnings returns a copy of the warnings about the durable store (degraded to memory, corrupt DB renamed, ...).
@@ -223,6 +306,10 @@ func lang(p string) string {
 		return "scala"
 	case ".groovy":
 		return "groovy"
+	case ".java", ".kt":
+		if jvmscan.IsTestSourcePath(p) {
+			return "jvm_lit"
+		}
 	case ".ex", ".exs":
 		return "elixir"
 	case ".zig":
@@ -261,6 +348,12 @@ func NeedsPrefetch(p string, cachedEcos map[string]bool) bool {
 		return !cachedEcos["swift"]
 	case "dart":
 		return !cachedEcos["dart"]
+	case "zig":
+		return !cachedEcos["zig"]
+	case "elixir":
+		return !cachedEcos["elixir"]
+	case "scala", "groovy", "jvm_lit":
+		return !cachedEcos["jvm"]
 	case "inc":
 		return !cachedEcos["php"] || !cachedEcos["cpp"]
 	default:
@@ -381,6 +474,8 @@ func (c *Cache) scan(t tree.Tree, p string, store bool) (model.ScanResult, error
 		r = jvmscan.ScanScala(b)
 	case "groovy":
 		r = jvmscan.ScanGroovy(b)
+	case "jvm_lit":
+		r = jvmscan.ScanPathLiterals(b)
 	case "elixir":
 		r = exscan.Scan(b)
 	case "zig":

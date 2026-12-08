@@ -1,0 +1,117 @@
+# bgraph selection & shadow audit: production CircleCI 2.1 configuration template.
+#
+# Restores and saves `$BGRAPH_CACHE_DIR` across workflow builds so SQLite scan cache, commit snapshots, and per-unit
+# test duration medians stay warm.
+
+version: 2.1
+
+commands:
+  install-bgraph:
+    parameters:
+      version:
+        type: string
+        default: "v0.2.7"
+    steps:
+      - run:
+          name: Install bgraph
+          command: |
+            set -euo pipefail
+            mkdir -p "$HOME/.local/bin" "$HOME/.cache/bgraph-ci"
+            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
+            echo 'export BGRAPH_CACHE_DIR="$HOME/.cache/bgraph-ci"' >> "$BASH_ENV"
+            if [ ! -x "$HOME/.local/bin/bgraph" ]; then
+              ARCH="$(uname -m)"
+              case "$ARCH" in
+                x86_64 | amd64) GOARCH="amd64" ;;
+                aarch64 | arm64) GOARCH="arm64" ;;
+                *) echo "unsupported architecture: $ARCH" >&2; exit 1 ;;
+              esac
+              VER="<< parameters.version >>"
+              VER_NUM="${VER#v}"
+              URL="https://github.com/qxbao/bgraph/releases/download/${VER}/bgraph_${VER_NUM}_linux_${GOARCH}.tar.gz"
+              curl -fsSL "$URL" | tar -xz -C "$HOME/.local/bin" bgraph
+              chmod +x "$HOME/.local/bin/bgraph"
+            fi
+
+jobs:
+  affected-tests:
+    docker:
+      - image: cimg/node:22.14
+    parallelism: 4
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - bgraph-state-v1-{{ arch }}-{{ .Branch }}
+            - bgraph-state-v1-{{ arch }}-
+      - install-bgraph
+      - run:
+          name: Install dependencies
+          command: npm ci
+      - run:
+          name: Run affected test shard (bgraph)
+          command: |
+            set -euo pipefail
+            git fetch --no-tags origin main
+            SHARD="$((CIRCLE_NODE_INDEX + 1))/${CIRCLE_NODE_TOTAL}"
+            PLAN_JSON="$(mktemp)"
+            bgraph command --base origin/main --head HEAD --shard "$SHARD" --strip-coverage --json >"$PLAN_JSON"
+            SCOPE="$(jq -r '.scope' "$PLAN_JSON")"
+            echo "bgraph scope=$SCOPE shard=$SHARD"
+            if [ "$SCOPE" = "full" ]; then
+              if [ "$CIRCLE_NODE_INDEX" -eq 0 ]; then
+                npm test
+              fi
+            else
+              SCRIPT="$(mktemp)"
+              jq -r '.commands[]?.shell // empty' "$PLAN_JSON" >"$SCRIPT"
+              if [ -s "$SCRIPT" ]; then
+                bash -e "$SCRIPT"
+              fi
+            fi
+      - save_cache:
+          key: bgraph-state-v1-{{ arch }}-{{ .Branch }}-{{ .Revision }}
+          paths:
+            - ~/.cache/bgraph-ci
+
+  shadow-audit:
+    docker:
+      - image: cimg/node:22.14
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - bgraph-shadow-v1-{{ arch }}-
+      - install-bgraph
+      - run:
+          name: Install dependencies
+          command: npm ci
+      - run:
+          name: Run full suite & bgraph shadow audit
+          command: |
+            set -euo pipefail
+            mkdir -p test-results
+            TEST_EXIT=0
+            npx vitest run --reporter=junit --outputFile=test-results/junit.xml || TEST_EXIT=$?
+            LOG_FILE="$BGRAPH_CACHE_DIR/shadow.jsonl"
+            bgraph audit --base HEAD~1 --head HEAD --results test-results/junit.xml --log "$LOG_FILE" || true
+            bgraph audit --summary --log "$LOG_FILE" --markdown
+            exit "$TEST_EXIT"
+      - store_test_results:
+          path: test-results
+      - save_cache:
+          key: bgraph-shadow-v1-{{ arch }}-{{ .Revision }}
+          paths:
+            - ~/.cache/bgraph-ci
+
+workflows:
+  ci:
+    jobs:
+      - affected-tests:
+          filters:
+            branches:
+              ignore: main
+      - shadow-audit:
+          filters:
+            branches:
+              only: main

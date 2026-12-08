@@ -13,7 +13,7 @@ import (
 
 // ClassifyChange claims Dart manifests, lockfiles and configuration (docs/ecosystems/dart.md, "Changes to manifests,
 // configuration and lockfiles"). Dart sources are not claimed: they are graph nodes.
-func (*Eco) ClassifyChange(f string, base, head tree.Tree, _ *eco.Analysis) ([]model.Widening, bool) {
+func (e *Eco) ClassifyChange(f string, base, head tree.Tree, _ *eco.Analysis) ([]model.Widening, bool) {
 	name := path.Base(f)
 	switch {
 	case name == "pubspec.yaml", name == "pubspec_overrides.yaml", name == "pubspec.lock", name == "dart_test.yaml",
@@ -21,7 +21,7 @@ func (*Eco) ClassifyChange(f string, base, head tree.Tree, _ *eco.Analysis) ([]m
 	default:
 		return nil, false
 	}
-	rb, rh := loadRepo(base), loadRepo(head)
+	rb, rh := e.repoOf(base), e.repoOf(head)
 	if rb == nil && rh == nil {
 		return nil, false
 	}

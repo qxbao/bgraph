@@ -56,6 +56,26 @@ func Lines(sel model.Selection, target string) []string {
 			out = append(out, fmt.Sprintf("test %s was selected but removed by the dynamic layer:", n.Unit), line)
 		}
 	}
+	for _, c := range sel.CachedPassed {
+		if c.Unit == target {
+			found = true
+			line := "  - " + c.Reason
+			if c.Fingerprint != "" || !c.Recorded.IsZero() {
+				line += " ("
+				if c.Fingerprint != "" {
+					line += "fingerprint " + short(c.Fingerprint)
+				}
+				if !c.Recorded.IsZero() {
+					if c.Fingerprint != "" {
+						line += ", "
+					}
+					line += "recorded " + c.Recorded.UTC().Format("2006-01-02 15:04 MST")
+				}
+				line += ")"
+			}
+			out = append(out, fmt.Sprintf("test %s was elided by the result cache (verified passing trace):", c.Unit), line)
+		}
+	}
 	if found {
 		return out
 	}
@@ -72,7 +92,10 @@ func Lines(sel model.Selection, target string) []string {
 			}
 		}
 	}
-	if slices.Contains(sel.Changed, target) {
+	if slices.Contains(sel.NoopFiles, target) {
+		line := fmt.Sprintf("%s is a changed file skipped as a semantic no-op (comments/formatting only)", target)
+		out = append(out, line)
+	} else if slices.Contains(sel.Changed, target) {
 		line := fmt.Sprintf("%s is a changed file", target)
 		if n == 0 {
 			line += " but no test was selected because of it"
@@ -86,7 +109,9 @@ func Lines(sel model.Selection, target string) []string {
 
 func linesFull(sel model.Selection, target string) []string {
 	out := []string{"scope is full: the entire test suite runs (individual test units are not listed)"}
-	if slices.Contains(sel.Changed, target) {
+	if slices.Contains(sel.NoopFiles, target) {
+		out = append(out, fmt.Sprintf("%s is a changed file skipped as a semantic no-op (comments/formatting only)", target))
+	} else if slices.Contains(sel.Changed, target) {
 		out = append(out, fmt.Sprintf("%s is a changed file", target))
 	}
 	ws := make([]model.Widening, 0, len(sel.Widening))

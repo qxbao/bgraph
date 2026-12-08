@@ -20,7 +20,9 @@ const dotnetNote = "dotnet: units are MSBuild projects, one `dotnet test` per pr
 // never fewer); with no kept class the project is only built.
 func dotnetCommands(tests []model.SelectedTest, opt Options) ([]Command, []string) {
 	sorted := append([]model.SelectedTest(nil), tests...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Unit < sorted[j].Unit })
+	if !opt.failFast() {
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].Unit < sorted[j].Unit })
+	}
 	var cmds []Command
 	var notes []string
 	seen := map[string]bool{}

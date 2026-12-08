@@ -5,12 +5,30 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/pelletier/go-toml/v2"
+
+	"github.com/qxbao/bgraph/internal/eco"
 	"github.com/qxbao/bgraph/internal/eco/node/resolve"
 	"github.com/qxbao/bgraph/internal/glob"
 	"github.com/qxbao/bgraph/internal/tree"
 )
 
-// testConfig is what can be read from a project's runner config (jest/vitest/vite/playwright...).
+// runnerCfg tracks one runner config file's runner identity and test-file matching/exclusion rules so multi-runner
+// packages (such as Vitest/Jest + Playwright or Bun + Playwright) dispatch each test file to its owning runner.
+type runnerCfg struct {
+	file         string
+	runner       string
+	configDir    string
+	testDirs     []string
+	testGlobs    []*glob.Pattern
+	globPrefixes []string
+	testRegex    []*regexp.Regexp
+	exclude      []*glob.Pattern
+	testIgnore   []*regexp.Regexp
+	testsOpaque  bool
+}
+
+// testConfig is what can be read from a project's runner config (jest/vitest/vite/playwright/bun...).
 type testConfig struct {
 	files   []string        // config files seen
 	aliases []resolve.Alias // moduleNameMapper / resolve.alias that could be read
@@ -32,6 +50,12 @@ type testConfig struct {
 	testIgnore []*regexp.Regexp
 	// roots: Jest roots directories (repo-root-relative) — where to look for tests and __mocks__ of external modules.
 	roots []string
+	// runners: per-config runner matching rules in deterministic discovery order.
+	runners []runnerCfg
+	// preloads: explicit preload scripts (e.g. bunfig.toml [test] preload) loaded before every test in the project.
+	preloads []string
+	// hasBunTest: bunfig.toml in this project declares a [test] table.
+	hasBunTest bool
 }
 
 // isTest: p matches the config's test-file pattern.
@@ -74,9 +98,12 @@ var configBases = []string{"jest.config", "vitest.config", "vite.config", "playw
 
 var runnerConfigName = regexp.MustCompile(`^(vitest|vite|jest|playwright)(\.[\w-]+)*\.(config|workspace)(\.[\w-]+)*\.(js|ts|mjs|cjs|mts|cts|json)$`)
 
-// isRunnerConfig: p is a runner config file (jest.config.ts, vitest.config.e2e.mts, ...).
+// isRunnerConfig: p is a runner config file (jest.config.ts, vitest.config.e2e.mts, bunfig.toml, ...).
 func isRunnerConfig(p string) bool {
 	base := path.Base(p)
+	if base == "bunfig.toml" {
+		return true
+	}
 	// Names with a middle segment: vitest.compile.config.ts, vitest.unit.config.mts, jest.e2e.config.js (zod, many monorepos).
 	if runnerConfigName.MatchString(base) {
 		return true
@@ -102,14 +129,22 @@ var resolutionKeys = []string{"moduleNameMapper", "alias", "modulePaths", "modul
 var strLit = regexp.MustCompile(`'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|` + "`([^`$\\\\]*)`")
 
 // readTestConfig reads the runner config files cfgFiles of project dir (and the "jest" key in package.json).
-func readTestConfig(t tree.Tree, dir string, pkgJest []byte, cfgFiles []string) testConfig {
+func readTestConfig(t tree.Tree, dir string, pkgs map[string]*pkgInfo, workspaces map[string]string, pkgJest []byte, cfgFiles []string) testConfig {
 	var tc testConfig
+	type item struct {
+		path      string
+		inherited string
+	}
 	// Queue: config files that projects/workspace declare by path (arbitrary name) are also read as runner config.
 	seen := map[string]bool{}
-	queue := append([]string(nil), cfgFiles...)
+	queue := make([]item, 0, len(cfgFiles))
+	for _, f := range cfgFiles {
+		queue = append(queue, item{path: f})
+	}
 	for len(queue) > 0 {
-		p := queue[0]
+		it := queue[0]
 		queue = queue[1:]
+		p := it.path
 		if seen[p] {
 			continue
 		}
@@ -120,22 +155,226 @@ func readTestConfig(t tree.Tree, dir string, pkgJest []byte, cfgFiles []string) 
 			continue
 		}
 		tc.files = append(tc.files, p)
+		if path.Base(p) == "bunfig.toml" {
+			tc.readBunfig(t, dir, p, b, pkgs, workspaces)
+			continue
+		}
 		src := string(b)
-		tc.readOne(t, dir, p, src)
-		queue = append(queue, projectConfigFiles(t, p, src)...)
+		rName := tc.readOne(t, dir, p, src, it.inherited)
+		for _, sub := range projectConfigFiles(t, p, src) {
+			queue = append(queue, item{path: sub, inherited: rName})
+		}
 	}
 	if len(pkgJest) > 0 {
-		tc.readOne(t, dir, path.Join(dir, "package.json"), string(pkgJest))
+		tc.readOne(t, dir, path.Join(dir, "package.json"), string(pkgJest), "jest")
 	}
 	return tc
+}
+
+var bunTestSectionRe = regexp.MustCompile(`(?m)^\s*\[test(?:\s*\]|\.)`)
+
+var bunPreloadExts = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"}
+
+var bunPreloadExtSubs = map[string][]string{
+	".js":  {".ts", ".tsx"},
+	".jsx": {".tsx"},
+	".mjs": {".mts"},
+	".cjs": {".cts"},
+}
+
+func (tc *testConfig) readBunfig(t tree.Tree, dir, file string, raw []byte, pkgs map[string]*pkgInfo, workspaces map[string]string) {
+	var doc map[string]any
+	if err := toml.Unmarshal(raw, &doc); err != nil {
+		if bunTestSectionRe.Match(raw) {
+			tc.hasBunTest = true
+		}
+		tc.opaque = append(tc.opaque, file+": "+err.Error())
+		return
+	}
+
+	var preloads []string
+	preloadOpaque := false
+	collectPreloads := func(v any) {
+		if v == nil {
+			return
+		}
+		switch pv := v.(type) {
+		case string:
+			preloads = append(preloads, pv)
+		case []any:
+			for _, elem := range pv {
+				if s, ok := elem.(string); ok {
+					preloads = append(preloads, s)
+				} else {
+					preloadOpaque = true
+				}
+			}
+		default:
+			preloadOpaque = true
+		}
+	}
+
+	// Bun loads both top-level `preload = [...]` and `[test].preload = [...]` before executing tests.
+	collectPreloads(doc["preload"])
+
+	tv, hasTest := doc["test"]
+	if hasTest {
+		tc.hasBunTest = true
+		rc := runnerCfg{file: file, runner: "bun", configDir: path.Dir(file)}
+		if tm, ok := tv.(map[string]any); ok {
+			if rootStr, ok := tm["root"].(string); ok && rootStr != "" {
+				td := path.Clean(path.Join(path.Dir(file), strings.ReplaceAll(rootStr, "\\", "/")))
+				if td != ".." && !strings.HasPrefix(td, "../") && !strings.HasPrefix(td, "/") {
+					rc.testDirs = append(rc.testDirs, td)
+				} else {
+					tc.opaque = append(tc.opaque, file+": test.root")
+				}
+			} else if _, hasRoot := tm["root"]; hasRoot {
+				tc.opaque = append(tc.opaque, file+": test.root")
+			}
+			collectPreloads(tm["preload"])
+		} else if tv != nil {
+			tc.opaque = append(tc.opaque, file+": test")
+		}
+		tc.runners = append(tc.runners, rc)
+	}
+
+	for _, s := range preloads {
+		if !tc.resolveBunPreload(t, dir, file, s, pkgs, workspaces) {
+			preloadOpaque = true
+		}
+	}
+	if preloadOpaque {
+		tc.opaque = append(tc.opaque, file+": preload")
+	}
+}
+
+func (tc *testConfig) resolveBunPreload(t tree.Tree, dir, file, s string, pkgs map[string]*pkgInfo, workspaces map[string]string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "node:") || strings.HasPrefix(s, "bun:") {
+		return true
+	}
+	norm := strings.ReplaceAll(s, "\\", "/")
+	if !strings.HasPrefix(norm, "/") && !strings.Contains(norm, ":") && !strings.ContainsAny(norm, "\n*?|^$") {
+		var matched []string
+		addMatch := func(p string) {
+			for _, m := range matched {
+				if m == p {
+					return
+				}
+			}
+			matched = append(matched, p)
+		}
+		bases := []string{path.Dir(file)}
+		if dir != path.Dir(file) {
+			bases = append(bases, dir)
+		}
+		for _, base := range bases {
+			c := path.Clean(path.Join(base, strings.ReplaceAll(norm, "<rootDir>", ".")))
+			if c == ".." || strings.HasPrefix(c, "../") || strings.HasPrefix(c, "/") {
+				continue
+			}
+			if t.Has(c) {
+				addMatch(c)
+			}
+			for _, ext := range bunPreloadExts {
+				if t.Has(c + ext) {
+					addMatch(c + ext)
+				}
+			}
+			if subs, ok := bunPreloadExtSubs[path.Ext(c)]; ok {
+				stem := strings.TrimSuffix(c, path.Ext(c))
+				for _, sub := range subs {
+					if t.Has(stem + sub) {
+						addMatch(stem + sub)
+					}
+				}
+			}
+			for _, ext := range bunPreloadExts {
+				if ext == ".json" {
+					continue
+				}
+				idx := path.Join(c, "index"+ext)
+				if t.Has(idx) {
+					addMatch(idx)
+				}
+			}
+		}
+		if len(matched) > 0 {
+			for _, m := range matched {
+				tc.implicit = append(tc.implicit, m)
+				tc.preloads = append(tc.preloads, m)
+			}
+			return true
+		}
+	}
+
+	// Bare package specifier: check workspace packages first, then declared external dependencies.
+	if isBareSpec(norm) {
+		pkgName := barePkgName(norm)
+		if wsDir, ok := workspaces[pkgName]; ok && wsDir != "" {
+			if wsDir == "." {
+				return false // fail closed rather than silently missing root workspace files
+			}
+			tc.implicitGlobs = append(tc.implicitGlobs, escapeGlob(wsDir)+"/**")
+			return true
+		}
+		for d := dir; ; d = path.Dir(d) {
+			if pi, ok := pkgs[d]; ok && (pi.Dependencies[pkgName] != "" || pi.DevDependencies[pkgName] != "") {
+				return true
+			}
+			if d == "." || d == "/" || d == "" {
+				break
+			}
+		}
+	}
+	return false
+}
+
+func barePkgName(spec string) string {
+	if strings.HasPrefix(spec, "@") {
+		parts := strings.SplitN(spec, "/", 3)
+		if len(parts) >= 2 {
+			return parts[0] + "/" + parts[1]
+		}
+		return spec
+	}
+	name, _, _ := strings.Cut(spec, "/")
+	return name
+}
+
+func configRunnerName(file, strippedSrc, inherited string) string {
+	base := path.Base(file)
+	switch {
+	case base == "package.json":
+		return "jest"
+	case strings.HasPrefix(base, "playwright."):
+		return "playwright"
+	case strings.HasPrefix(base, "vitest."):
+		return "vitest"
+	case strings.HasPrefix(base, "jest.") || strings.HasPrefix(base, "jest-preset."):
+		return "jest"
+	case strings.HasPrefix(base, "vite."):
+		if len(keyIndexes(strippedSrc, "test")) > 0 || strings.Contains(strippedSrc, "vitest") {
+			return "vitest"
+		}
+		return inherited
+	}
+	return inherited
 }
 
 // readOne extracts from config text:
 //   - every constant string pointing to a file/directory that really exists in the repo (relative to dir, or <rootDir>/) → implicit dependency of every test;
 //   - moduleNameMapper / alias as an object literal with only constant strings → Alias;
+//   - per-config runner rules (testDir, include/testMatch/testRegex, exclude/testIgnore);
 //   - other unreadable resolution keys → opaque.
-func (tc *testConfig) readOne(t tree.Tree, dir, file, src string) {
+func (tc *testConfig) readOne(t tree.Tree, dir, file, src, inherited string) string {
 	src = stripJSComments(src)
+	rName := configRunnerName(file, src, inherited)
+	rc := runnerCfg{file: file, runner: rName, configDir: path.Dir(file)}
 	// <rootDir>: Jest's default is the directory of the config file (package.json → the project directory). A literal rootDir → follow it;
 	// computed by code → unknown: test patterns use "**/" (superset), alias targets try both the config directory and the project directory.
 	roots := []string{path.Dir(file)}
@@ -151,7 +390,48 @@ func (tc *testConfig) readOne(t tree.Tree, dir, file, src string) {
 		}
 	}
 	// include/testMatch inside these blocks do not define the test set (coverage.include is the files measured for coverage).
-	tc.readTestPatterns(blankValues(src, "coverage", "optimizeDeps", "build", "server", "preview", "ssr", "deps", "css", "worker"), file, roots, rootKnown)
+	patternSrc := blankValues(src, "coverage", "optimizeDeps", "build", "server", "preview", "ssr", "deps", "css", "worker", "outputDir", "snapshotDir")
+	testDirKnown := true
+	for _, i := range keyIndexes(patternSrc, "testDir") {
+		trimVal := strings.TrimSpace(patternSrc[i:])
+		if v, ok := literalValue(patternSrc[i:]); ok && quoteLen(patternSrc[i:]) != "" && v != "" {
+			cleaned := strings.TrimLeft(strings.ReplaceAll(v, "<rootDir>", ""), "/")
+			if strings.Contains(v, "<rootDir>") {
+				if rootKnown {
+					for _, r := range roots {
+						td := path.Clean(path.Join(r, cleaned))
+						if td != ".." && !strings.HasPrefix(td, "../") {
+							rc.testDirs = append(rc.testDirs, td)
+						}
+					}
+				} else {
+					testDirKnown = false
+				}
+			} else {
+				td := path.Clean(path.Join(path.Dir(file), v))
+				if td != ".." && !strings.HasPrefix(td, "../") && !strings.HasPrefix(td, "/") {
+					rc.testDirs = append(rc.testDirs, td)
+				}
+			}
+		} else if m := pathResolveCall.FindStringSubmatch(firstExpr(trimVal)); m != nil {
+			td := path.Clean(path.Join(path.Dir(file), m[2]))
+			if td != ".." && !strings.HasPrefix(td, "../") && !strings.HasPrefix(td, "/") {
+				rc.testDirs = append(rc.testDirs, td)
+			}
+		} else {
+			testDirKnown = false
+		}
+	}
+	patRoots := roots
+	patRootKnown := rootKnown
+	if rName == "playwright" {
+		if !testDirKnown {
+			patRootKnown = false
+		} else if len(rc.testDirs) > 0 {
+			patRoots = rc.testDirs
+		}
+	}
+	tc.readTestPatterns(patternSrc, file, patRoots, patRootKnown, &rc)
 	// JSX runtime (oxc/esbuild/swc/tsconfig importSource): every test depends on <importSource>/jsx-runtime and
 	// jsx-dev-runtime, not the whole directory.
 	for _, key := range []string{"importSource", "jsxImportSource"} {
@@ -169,10 +449,11 @@ func (tc *testConfig) readOne(t tree.Tree, dir, file, src string) {
 			}
 		}
 	}
-	// Values of keys that only EXCLUDE (exclude, coverage) or are handled separately (importSource) never create a
-	// dependency: blank them out before gathering paths.
-	scan := blankValues(src, "exclude", "coverage", "importSource", "jsxImportSource", "testPathIgnorePatterns", "include", "testMatch", "testRegex",
-		"roots", "collectCoverageFrom", "coverageDirectory", "coverageReporters",
+	// Values of keys that only EXCLUDE (exclude, coverage, testIgnore) or define test search dirs (roots, testDir) or are handled separately
+	// (importSource) never create a dependency: blank them out before gathering paths.
+	scan := blankValues(src, "exclude", "coverage", "importSource", "jsxImportSource", "testPathIgnorePatterns", "testIgnore", "testDir",
+		"include", "testMatch", "testRegex", "roots", "outputDir", "snapshotDir",
+		"collectCoverageFrom", "coverageDirectory", "coverageReporters",
 		"coveragePathIgnorePatterns", "watchPathIgnorePatterns")
 	for _, m := range strLit.FindAllStringSubmatch(scan, -1) {
 		s := m[1] + m[2] + m[3]
@@ -213,7 +494,11 @@ func (tc *testConfig) readOne(t tree.Tree, dir, file, src string) {
 				if arr, ok := stringArray(src[i:]); ok {
 					for _, r := range arr {
 						for _, root := range roots {
-							tc.roots = append(tc.roots, path.Clean(path.Join(root, strings.TrimPrefix(strings.ReplaceAll(r, "<rootDir>", ""), "/"))))
+							cleaned := path.Clean(path.Join(root, strings.TrimPrefix(strings.ReplaceAll(r, "<rootDir>", ""), "/")))
+							tc.roots = append(tc.roots, cleaned)
+							if rName == "jest" && cleaned != ".." && !strings.HasPrefix(cleaned, "../") {
+								rc.testDirs = append(rc.testDirs, cleaned)
+							}
 						}
 					}
 					continue // roots only limit where to look: no dependency created (already blanked out of path gathering)
@@ -232,6 +517,10 @@ func (tc *testConfig) readOne(t tree.Tree, dir, file, src string) {
 			tc.opaque = append(tc.opaque, file+": "+key)
 		}
 	}
+	if rc.runner != "" {
+		tc.runners = append(tc.runners, rc)
+	}
+	return rName
 }
 
 // configPathCandidates: strings in config that may be a path to a repo file.
@@ -662,17 +951,14 @@ func stripJSComments(s string) string {
 	return b.String()
 }
 
-// readTestPatterns reads Jest's testMatch (glob) and testRegex (regex) and Vitest's include. A pattern that cannot be converted →
-// opaque (test set unknown → widen the project), because ignoring it would make real tests never get selected.
-func (tc *testConfig) readTestPatterns(src, file string, roots []string, rootKnown bool) {
-	addGlob := func(g string) bool {
+// readTestPatterns reads Jest's testMatch (glob) and testRegex (regex), Vitest's include, and per-runner exclusions.
+// A pattern that cannot be converted → opaque (test set unknown → widen the project), because ignoring it would make real tests never get selected.
+func (tc *testConfig) readTestPatterns(src, file string, roots []string, rootKnown bool, rc *runnerCfg) {
+	compileGlobForRoots := func(g string) ([]*glob.Pattern, []string, bool) {
 		g = strings.TrimPrefix(g, "./")
-		if strings.HasPrefix(g, "!") {
-			return true // negation only removes tests: ignoring it is a superset
-		}
 		conv, ok := convertExtglob(g)
 		if !ok {
-			return false
+			return nil, nil, false
 		}
 		var full []string
 		switch {
@@ -685,19 +971,57 @@ func (tc *testConfig) readTestPatterns(src, file string, roots []string, rootKno
 					full = append(full, path.Join(r, rest))
 				}
 			}
-		case strings.HasPrefix(conv, "**/") || strings.HasPrefix(conv, "/"):
-			full = append(full, "**/"+strings.TrimLeft(strings.TrimPrefix(conv, "**/"), "/"))
+		case strings.HasPrefix(conv, "**/"):
+			rest := strings.TrimLeft(strings.TrimPrefix(conv, "**/"), "/")
+			if rc != nil && rc.runner == "playwright" && len(rc.testDirs) > 0 {
+				for _, r := range roots {
+					full = append(full, path.Join(r, "**", rest))
+				}
+			} else {
+				full = append(full, "**/"+rest)
+			}
+		case strings.HasPrefix(conv, "/"):
+			full = append(full, "**/"+strings.TrimLeft(conv, "/"))
+		case !rootKnown:
+			full = append(full, "**/"+conv)
 		default:
 			for _, r := range roots {
 				full = append(full, path.Join(r, conv))
+				if rc != nil && rc.runner == "playwright" && !strings.Contains(conv, "/") {
+					full = append(full, path.Join(r, "**", conv))
+				}
 			}
 		}
+		var pats []*glob.Pattern
+		var prefixes []string
 		for _, f := range full {
 			gp, err := glob.Compile(f)
 			if err != nil {
-				return false
+				return nil, nil, false
 			}
-			tc.testGlobs = append(tc.testGlobs, gp)
+			pats = append(pats, gp)
+			prefixes = append(prefixes, gp.StaticPrefix())
+		}
+		return pats, prefixes, true
+	}
+	addGlob := func(g string) bool {
+		if strings.HasPrefix(strings.TrimPrefix(g, "./"), "!") {
+			if rc != nil {
+				neg := strings.TrimPrefix(strings.TrimPrefix(g, "./"), "!")
+				if pats, _, ok := compileGlobForRoots(neg); ok {
+					rc.exclude = append(rc.exclude, pats...)
+				}
+			}
+			return true // negation only removes tests: ignoring it in tc.testGlobs is a superset
+		}
+		pats, prefixes, ok := compileGlobForRoots(g)
+		if !ok {
+			return false
+		}
+		tc.testGlobs = append(tc.testGlobs, pats...)
+		if rc != nil {
+			rc.testGlobs = append(rc.testGlobs, pats...)
+			rc.globPrefixes = append(rc.globPrefixes, prefixes...)
 		}
 		return true
 	}
@@ -712,15 +1036,64 @@ func (tc *testConfig) readTestPatterns(src, file string, roots []string, rootKno
 			}
 			if re, err := regexp.Compile(pat); err == nil {
 				tc.testIgnore = append(tc.testIgnore, re)
+				if rc != nil {
+					rc.testIgnore = append(rc.testIgnore, re)
+				}
+			}
+		}
+	}
+	// Per-runner exclude / testIgnore (used only to disambiguate runner ownership in multi-runner projects, never to drop tests).
+	if rc != nil {
+		for _, key := range []string{"exclude", "testIgnore"} {
+			for _, i := range keyIndexes(src, key) {
+				if reStr, ok := regexLiteral(src[i:]); ok {
+					if re, err := regexp.Compile(reStr); err == nil {
+						rc.testIgnore = append(rc.testIgnore, re)
+					}
+					continue
+				}
+				var elems []string
+				if v, ok := literalValue(src[i:]); ok && quoteLen(src[i:]) != "" {
+					elems = []string{v}
+				} else {
+					elems = literalElements(src[i:])
+				}
+				for _, g := range elems {
+					if pats, _, ok := compileGlobForRoots(g); ok {
+						rc.exclude = append(rc.exclude, pats...)
+					}
+					if !strings.ContainsAny(g, "*?[{") && !strings.HasSuffix(g, "/") {
+						if pats, _, ok := compileGlobForRoots(strings.TrimSuffix(g, "/") + "/**"); ok {
+							rc.exclude = append(rc.exclude, pats...)
+						}
+					}
+				}
 			}
 		}
 	}
 	opaqueTest := func(msg string) {
 		tc.opaque = append(tc.opaque, msg)
 		tc.testsOpaque = true
+		if rc != nil {
+			rc.testsOpaque = true
+		}
 	}
 	for _, key := range []string{"testMatch", "include"} {
 		for _, i := range keyIndexes(src, key) {
+			if key == "testMatch" {
+				if reStr, ok := regexLiteral(src[i:]); ok {
+					re, err := regexp.Compile(reStr)
+					if err != nil {
+						opaqueTest(file + ": testMatch " + reStr)
+						continue
+					}
+					tc.testRegex = append(tc.testRegex, re)
+					if rc != nil {
+						rc.testRegex = append(rc.testRegex, re)
+					}
+					continue
+				}
+			}
 			var vals []string
 			if arr, ok := stringArray(src[i:]); ok {
 				vals = arr
@@ -760,8 +1133,110 @@ func (tc *testConfig) readTestPatterns(src, file string, roots []string, rootKno
 				continue
 			}
 			tc.testRegex = append(tc.testRegex, re)
+			if rc != nil {
+				rc.testRegex = append(rc.testRegex, re)
+			}
 		}
 	}
+}
+
+func (rc *runnerCfg) isExcluded(p string) bool {
+	for _, g := range rc.exclude {
+		if g.Match(p) {
+			return true
+		}
+	}
+	abs := fakeAbs(p)
+	for _, re := range rc.testIgnore {
+		if re.MatchString(abs) {
+			return true
+		}
+	}
+	return false
+}
+
+func (rc *runnerCfg) matchesPattern(p string) (bool, int) {
+	best := -1
+	for i, g := range rc.testGlobs {
+		if g.Match(p) {
+			d := 0
+			if i < len(rc.globPrefixes) {
+				d = pathDepth(rc.globPrefixes[i])
+			}
+			if d > best {
+				best = d
+			}
+		}
+	}
+	if best >= 0 {
+		return true, best
+	}
+	abs := fakeAbs(p)
+	for _, re := range rc.testRegex {
+		if re.MatchString(abs) {
+			return true, 0
+		}
+	}
+	return false, 0
+}
+
+// matchScore scores how specifically rc claims test file p in project projDir (0 = no explicit claim).
+func (rc *runnerCfg) matchScore(p, projDir string) (score int, excluded bool) {
+	if rc.runner == "" {
+		return 0, false
+	}
+	if rc.isExcluded(p) {
+		return 0, true
+	}
+	hasPatterns := len(rc.testGlobs) > 0 || len(rc.testRegex) > 0
+	inTestDir := false
+	bestDirDepth := 0
+	for _, td := range rc.testDirs {
+		if eco.Within(p, td) {
+			inTestDir = true
+			if d := pathDepth(td); d > bestDirDepth {
+				bestDirDepth = d
+			}
+		}
+	}
+	switch {
+	case len(rc.testDirs) > 0 && hasPatterns:
+		if inTestDir {
+			if ok, pd := rc.matchesPattern(p); ok {
+				return 1200 + bestDirDepth*10 + pd, false
+			}
+		} else if rc.runner != "playwright" {
+			if ok, pd := rc.matchesPattern(p); ok {
+				return 600 + pd*10, false
+			}
+		}
+	case len(rc.testDirs) > 0 && !hasPatterns:
+		if inTestDir {
+			return 1000 + bestDirDepth*10, false
+		}
+	case len(rc.testDirs) == 0 && hasPatterns:
+		if ok, pd := rc.matchesPattern(p); ok {
+			return 600 + pd*10, false
+		}
+	case rc.configDir != projDir && eco.Within(p, rc.configDir):
+		return 300 + pathDepth(rc.configDir)*10, false
+	}
+	return 0, false
+}
+
+func pathDepth(p string) int {
+	if p == "" || p == "." {
+		return 0
+	}
+	return strings.Count(p, "/") + 1
+}
+
+func firstExpr(s string) string {
+	end := valueEnd(s, 0)
+	if end <= 0 || end > len(s) {
+		return s
+	}
+	return strings.TrimSpace(s[:end])
 }
 
 // templateAlternatives expands a template literal `a${x}b` right after position s when each expression is a constant string or

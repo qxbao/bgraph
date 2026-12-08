@@ -92,13 +92,15 @@ const Name = "dotnet"
 const Runner = "dotnet"
 
 // AnalyzerVersion: bump whenever the analysis rules change to invalidate stored analysis snapshots.
-const AnalyzerVersion = "dotnet-3"
+const AnalyzerVersion = "dotnet-4"
 
 // Eco is the .NET ecosystem.
-type Eco struct{}
+type Eco struct {
+	rules *rules.File
+}
 
-// New creates the .NET ecosystem. The rules file is accepted for symmetry with the other ecosystems; .NET has no declarations yet.
-func New(_ *rules.File) *Eco { return &Eco{} }
+// New creates the .NET ecosystem.
+func New(rf *rules.File) *Eco { return &Eco{rules: rf} }
 
 func (e *Eco) Name() string    { return Name }
 func (e *Eco) Version() string { return AnalyzerVersion }
@@ -164,7 +166,7 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, _ eco.Scanner) (*eco.Ana
 		b.analyzeProject(p, slnDirs)
 	}
 	for _, f := range t.Files() {
-		if path.Base(f) == "packages.lock.json" {
+		if isPackagesLock(path.Base(f)) {
 			if _, ok := a.Roles[f]; !ok {
 				a.Roles[f] = model.RoleLock
 			}
@@ -268,6 +270,9 @@ func notOwned(rel string) bool {
 		return true
 	}
 	base := path.Base(rel)
+	if isPackagesLock(base) {
+		return true
+	}
 	switch strings.ToLower(path.Ext(base)) {
 	case ".csproj", ".fsproj", ".vbproj", ".vcxproj", ".sln", ".slnx", ".user", ".vssscc":
 		return true

@@ -13,7 +13,7 @@ the props/targets that apply to them are read and evaluated as text; MSBuild is 
 | Unit ID format | `dotnet:<project file path>`: `dotnet:src/App/App.csproj`, `dotnet:tests/Core.Tests/Core.Tests.fsproj` |
 | Runners | `dotnet` (`dotnet test`, VSTest or Microsoft.Testing.Platform) |
 | Manifests/configs read | Project files, `Directory.Build.props/targets`, `Directory.Packages.props`, every `<Import>`ed file (shared-project `.projitems` included), `.editorconfig`, `.globalconfig`, `Directory.Build.rsp`, `MSBuild.rsp`, `global.json` (runner and Arcade SDK detection), `.sln`/`.slnx` locations (for `$(SolutionDir)`) |
-| Lockfiles | `packages.lock.json` at level L0 (closure not compared, see [lockfiles](../lockfiles.md)) |
+| Lockfiles | `packages.lock.json` and `<Project>.packages.lock.json` at [level L1](../lockfiles.md) (per-TFM NuGet closure diffing; falls back to L0 when unparseable) |
 | Dynamic layer | Per-test-class narrowing of test projects (VSTest and Microsoft.Testing.Platform) from code coverage, off by default ([dynamic layer §9.11](../dynamic-layer.md#911-net)) |
 
 ## Supported layouts
@@ -100,7 +100,7 @@ segment and glued to a name after it, it is any directories (`**/*`): `eng/$(Pro
 | `.config/dotnet-tools.json` | `global_input`, every .NET unit |
 | `Directory.Solution.props`, `Directory.Solution.targets` | `global_input`, every .NET unit |
 | `*.runsettings` | `test_config_changed`, every .NET unit (a props file anywhere can select it) |
-| `packages.lock.json` | `lock_changed`, module tier, the .NET units under its directory |
+| `packages.lock.json`, `<Project>.packages.lock.json` | `lock_changed` at [level L1](../lockfiles.md#level-l1), module tier: only the owning .NET project(s) whose per-TFM resolved NuGet closure changed (plus `<ProjectReference>` dependents through the graph); L0 on parse/version fallback |
 | `.sln`, `.slnx`, `.slnf` | Nothing: the projects they list bring their own files |
 | `.shproj` | Nothing (the `.projitems` carries the content) |
 | `.csproj`, `.fsproj`, `.vbproj` | No widening: graph node, the project and its dependents. An added project is selected; a deleted one selects the projects that referenced it |
@@ -162,7 +162,7 @@ No list file, environment variable or batching is used. Scope `none` emits no co
 - Granularity is the project, and a file belongs to every enclosing project: a change below a nested project also selects the
   outer ones.
 - Every project is a unit, including libraries; `dotnet test` skips those that are not test projects.
-- `packages.lock.json` is L0: any change selects every .NET project under its directory; the resolved closure is not compared.
+- `packages.lock.json` / `<Project>.packages.lock.json` is compared at L1 per target framework (unchanged closures select nothing), whereas `Directory.Packages.props` changes without a lockfile or across projects referencing the bumped version still select every affected project.
 - A `Directory.Packages.props` change selects every project below it, whichever package version changed.
 - Project types other than `.csproj`/`.fsproj`/`.vbproj` (`.vcxproj`, `.wapproj`, traversal `.proj`) are not units.
 - One `dotnet test` invocation per project: no shared build across projects.

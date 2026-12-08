@@ -23,18 +23,18 @@ commit as the feature:
 
 | Ecosystem | Granularity | Lockfiles at L1 | Dynamic layer | Page |
 |---|---|---|---|---|
-| Node (JS/TS) | test file | npm and pnpm (up to L2), yarn classic and Berry, bun.lock | widened test files | [node](ecosystems/node.md) |
-| Python | test file | uv.lock, poetry.lock | widened test files | [python](ecosystems/python.md) |
+| Node (JS/TS) | test file | npm, pnpm (6.x & 9.0+v10), and bun.lock (up to L2); yarn classic and Berry | widened test files | [node](ecosystems/node.md) |
+| Python | test file | uv.lock (up to L2 for pure wheels), poetry.lock | widened test files | [python](ecosystems/python.md) |
 | Rust | Cargo target | Cargo.lock | test functions, per changed function | [rust](ecosystems/rust.md) |
 | JVM (Maven, Gradle, sbt, Mill) | module / project | – | test classes (Maven/Gradle Java & Kotlin) | [jvm](ecosystems/jvm.md) |
-| .NET (VSTest, Microsoft.Testing.Platform) | MSBuild project | – | test classes | [dotnet](ecosystems/dotnet.md) |
+| .NET (VSTest, Microsoft.Testing.Platform) | MSBuild project | packages.lock.json | test classes | [dotnet](ecosystems/dotnet.md) |
 | Go | package | go.sum (lines only added) | test functions, per changed function | [go](ecosystems/go.md) |
 | PHP | Composer project | – | test files, per changed function | [php](ecosystems/php.md) |
-| Ruby (RSpec, Minitest, Test::Unit, Rails, Cucumber) | test file | – | Ruby test files, per changed method | [ruby](ecosystems/ruby.md) |
+| Ruby (RSpec, Minitest, Test::Unit, Rails, Cucumber) | test file | Gemfile.lock, gems.locked | Ruby test files, per changed method | [ruby](ecosystems/ruby.md) |
 | Swift (SwiftPM) | test target or package | – | – | [swift](ecosystems/swift.md) |
 | C and C++ (CMake/CTest, Meson) | registered test or build project | – | – | [C and C++](ecosystems/cpp.md) |
 | Dart / Flutter | test file | – | test files, per changed file or function/method body | [dart](ecosystems/dart.md) |
-| Elixir (Mix / ExUnit) | test file | – | – | [elixir](ecosystems/elixir.md) |
+| Elixir (Mix / ExUnit) | test file | mix.lock | test files, per changed file or `def`/`defp` body | [elixir](ecosystems/elixir.md) |
 | Zig | test root or project | – | – | [zig](ecosystems/zig.md) |
 
 ## New ecosystems
@@ -52,7 +52,7 @@ commit as the feature:
 | Dart: narrowing through library export files | done (unreleased) | 2 | Follow identifiers through export-only libraries with independently checkable leaf declarations. Keep full dependencies for opaque imports, runtime lookup and compiler-sensitive changes. | [dart](ecosystems/dart.md#narrowing-through-library-exports) |
 | Dart: analyzer-backed narrowing for general library declarations | planned | 2 | Extend re-export narrowing to declarations that need Dart compiler validation and symbol resolution. | [dart](ecosystems/dart.md#narrowing-through-library-exports) |
 | Dart: Flutter host-app directories | done (unreleased) | 3 | Conventional host files reach the app's integration tests. Shared tooling, plugin inputs and tests that read files directly keep wider coverage. | [dart](ecosystems/dart.md#flutter-host-app-inputs) |
-| Elixir (ExUnit via `mix test`; Mix, `mix.lock`) | done (unreleased) | 2 | Test-file units, Mix umbrellas (`apps_path`, `in_umbrella`, `path:`), protocols (`defprotocol`/`defimpl`), `@external_resource`, `test_helper.exs`/`test/support/` implicit edges, fail-closed dynamic dispatch and `mix.lock` at L0 | [elixir](ecosystems/elixir.md) |
+| Elixir (ExUnit via `mix test`; Mix, `mix.lock`) | done (unreleased) | 2 | Test-file units, Mix umbrellas (`apps_path`, `in_umbrella`, `path:`), protocols (`defprotocol`/`defimpl`), `@external_resource`, `test_helper.exs`/`test/support/` implicit edges, fail-closed dynamic dispatch, `mix.lock` at L1, and BEAM `:cover` dynamic layer | [elixir](ecosystems/elixir.md) |
 | C / C++ (CMake + CTest, Meson) | done (unreleased) | 3 | Literal test registrations and build graphs narrow by test name. Computed build logic selects the entire project. | [C and C++](ecosystems/cpp.md) |
 | Zig (`zig test`, `zig build test`; `build.zig`, `build.zig.zon`) | done (unreleased) | 2 | Static `build.zig` test targets and module graph, `@import`/`@embedFile`/`@cInclude`, local `build.zig.zon` path dependencies, opaque `::all` fallback | [zig](ecosystems/zig.md) |
 
@@ -66,9 +66,9 @@ commit as the feature:
 | Groovy / Spock static scanning & Gradle/Maven support | JVM | done (unreleased) | 2 | Groovy & Spock `Specification` scanner (`'''`, `"""`, `/regex/`, `$/.../$`, GStrings, `import static`) and fail-closed whole-module retention in `jvmdyn` | [jvm](ecosystems/jvm.md) |
 | Groovy sources in the class layer | JVM | planned | 3 | Modules with Groovy sources run whole under the class layer | [jvm](ecosystems/jvm.md) |
 | Android (Gradle Android plugin, build variants, `androidTest`) | JVM | planned | 3 | Variants multiply source sets; instrumented tests need a device | |
-| Bun test runner (`bun test`) | Node | planned | 2 | Projects using Bun as runner, not only as package manager | |
+| Bun test runner (`bun test`) | Node | done (unreleased) | 2 | `bun test` runner detection (`bun:test`, `package.json` scripts, `bunfig.toml` `[test]` `preload`), `bun:*` built-in imports, and exact relative path test plans | [node](ecosystems/node.md) |
 | Cypress | Node | planned | 3 | Its config is recognized; no runner adapter yet | |
-| More than one runner per project (e.g. Vitest + Playwright) | Node | planned | 2 | Today the first detected runner runs every test file of the project | |
+| More than one runner per project (e.g. Vitest + Playwright) | Node | done (unreleased) | 2 | Per-test-file runner attribution via runner config `testDir` / `include` / `testMatch` / `testRegex` and framework imports (`@playwright/test`, `vitest`, `bun:test`, `@jest/globals`, `node:test`, `ava`) | [node](ecosystems/node.md) |
 | pytest-django | Python | planned | 2 | Settings and the app registry are loaded by name at run time | |
 | TUnit (Microsoft.Testing.Platform) | .NET | planned | 3 | Needs `--treenode-filter` in the recorder and the runner; TUnit projects run whole under the class layer today | |
 | Composer scripts and custom PHPUnit/Pest invocations | PHP | planned | 3 | Resolve project-defined launchers, configuration paths and additional suite flags | [php](ecosystems/php.md) |
@@ -81,14 +81,14 @@ commit as the feature:
 |---|---|---|---|---|
 | `pdm.lock`, `Pipfile.lock`, `pylock.toml`, requirements files to L1 | planned | 2 | L0 today: any change selects every Python test of the project | [lockfiles](lockfiles.md) |
 | `bun.lockb` (binary) and `npm-shrinkwrap.json` to L1 | planned | 3 | `bun.lock` (text) and `package-lock.json` are read today | [lockfiles](lockfiles.md) |
-| `packages.lock.json` (.NET) to L1 | planned | 2 | L0 today | [lockfiles](lockfiles.md) |
-| `Gemfile.lock` / `gems.locked` (Ruby) to L1 | planned | 2 | L0 today; the `GEM` and `PATH` specs give a dependency graph per gem, to be gated by the differential check against Bundler | [lockfiles](lockfiles.md) |
+| `packages.lock.json` (.NET) to L1 | done (unreleased) | 2 | Per-TFM NuGet lockfile v1/v2 DAG closure comparison (`packages.lock.json` and `<Project>.packages.lock.json`) | [lockfiles](lockfiles.md) |
+| `Gemfile.lock` / `gems.locked` (Ruby) to L1 | done (unreleased) | 2 | `GEM`, `GIT`, and `PATH` closure comparison per Ruby subproject; platform/Ruby/Bundler header edits fall back to L0 | [lockfiles](lockfiles.md) |
 | Maven / Gradle dependency locking to L1 | planned | 3 | | [lockfiles](lockfiles.md) |
 | `composer.lock` to L1 | planned | 3 | L0 today. Compare local and transitive dependency resolution against Composer first. | [lockfiles](lockfiles.md) |
 | `Package.resolved` to L1 | planned | 3 | L0 today. Compare SwiftPM's resolved package dependencies before narrowing. | [lockfiles](lockfiles.md) |
 | `conan.lock` to L1 | planned | 3 | L0 today. Compare Conan's resolved dependency graph under supported build profiles. | [lockfiles](lockfiles.md) |
 | `pubspec.lock` to L1 | planned | 2 | L0 today: any change selects every Dart test of the resolution (a workspace shares one). The lockfile lists packages, not edges, so a closure needs the packages' own pubspecs; gate with the differential check against `dart pub deps` | [lockfiles](lockfiles.md) |
-| `mix.lock` to L1 | planned | 3 | L0 today: any change selects every Elixir project sharing that lockfile | [lockfiles](lockfiles.md) |
+| `mix.lock` to L1 | done (unreleased) | 3 | Hex/Git lockfile joined with `mix.exs` (`in_umbrella` and `path:` closures) so unaffected sibling umbrella apps select nothing; opaque manifests fall back to L0 | [lockfiles](lockfiles.md) |
 
 ## Dynamic layer
 
@@ -105,6 +105,7 @@ commit as the feature:
 | Rust (test functions inside a Cargo `lib`/`bin`/`test` target, per changed function, from LLVM source-based coverage per test function) | done (unreleased) | 3 | Per-test-function LLVM coverage (`-C instrument-coverage`, `llvm-profdata`, `llvm-cov`) with fail-closed concrete-function body guard, line-shift protection, process-spawn detection and `-- --exact` / `--no-run` runner commands. Off by default | [dynamic layer §13](dynamic-layer.md#13-rust-per-test-function-narrowing) |
 | Dart / Flutter (test files, from per-suite VM / LCOV coverage) | done (unreleased) | 2 | Per-test-file VM JSON (`dart test --coverage`) and Flutter LCOV (`flutter test --coverage`) narrowing for widened and precise test files, guarded by static runtime-I/O auditing (`dart:io`, `dart:ffi`, `dart:isolate`, `dart:mirrors`, Flutter `rootBundle`/goldens), a function/method body & line-shift guard, and `dart analyze` compile validation. Off by default | [dynamic layer §14](dynamic-layer.md#14-dart-and-flutter-per-test-file-narrowing) |
 | Dart / Flutter layer: runtime `dart:io` file-read tracing and `part` / declaration-level narrowing | planned | 3 | Tests that import `dart:io` or edit `part`/declaration code stay fail-closed today; runtime file-access tracing or analyzer symbol diffs could widen eligible commits | [dynamic layer §14](dynamic-layer.md#14-dart-and-flutter-per-test-file-narrowing) |
+| Elixir (test files, per changed file or `def`/`defp` body, from BEAM `:cover` per test file) | done (unreleased) | 2 | Per-test-file OTP `:cover`, `:code.all_loaded/0`, and `:erlang.trace/3` port tracing (`elixir-cover-1`), guarded by static runtime-I/O auditing, a `def`/`defp` body & line-shift guard, batched `Code.string_to_quoted/2` AST validation, and portable fingerprints. Off by default | [dynamic layer §15](dynamic-layer.md#15-elixir-per-test-file-narrowing) |
 | PHP (test files inside a Composer project, per changed function, from Xdebug coverage per test file) | done (unreleased) | 1 | Static selection is 1.0 (a unit is the whole Composer project); the layer runs a median of 0.07–0.10 of the test files on the replayed commits of monolog and dbal, with 0 misses. PHPUnit 10+ and Pest. Off by default | [dynamic layer §11](dynamic-layer.md#11-php-per-test-file-narrowing) |
 | PHP layer on Windows | planned | 2 | Implemented and evaluated on Linux only | [dynamic layer §11](dynamic-layer.md#11-php-per-test-file-narrowing) |
 | PHP layer: PHPUnit 9 and Symfony `simple-phpunit` | planned | 3 | PHPUnit 9 accepts one test file per run, so those projects are never narrowed; projects run by `simple-phpunit` are not narrowed | [dynamic layer §11](dynamic-layer.md#11-php-per-test-file-narrowing) |

@@ -631,3 +631,396 @@ func TestAuditRustNarrowedTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditZigVirtualUnitsDeclarationsStepsAndKleeneAmbiguity(t *testing.T) {
+	root := initAuditTestRepo(t, map[string]string{
+		"build.zig": `const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const t1 = b.addTest(.{ .root_source_file = b.path("src/math_test.zig") });
+    const t2 = b.addTest(.{ .root_source_file = b.path("src/core_test.zig") });
+    const step_core = b.step("test-core", "Run core tests");
+    const run_t2 = b.addRunArtifact(t2);
+    step_core.dependOn(&run_t2.step);
+    const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&b.addRunArtifact(t1).step);
+}
+`,
+		"src/math.zig":      `pub fn add(a: i32, b: i32) i32 { return a + b; }`,
+		"src/core.zig":      `pub fn mul(a: i32, b: i32) i32 { return a * b; }`,
+		"src/shared.zig":    `pub fn id(x: i32) i32 { return x; }`,
+		"src/math_test.zig": `const m = @import("./math.zig"); const s = @import("./shared.zig"); test "adds numbers" { _ = m; _ = s; }`,
+		"src/core_test.zig": `const c = @import("./core.zig"); const s = @import("./shared.zig"); test "core logic" { _ = c; _ = s; }`,
+	})
+	editRepoFile(t, root, "src/math.zig", `pub fn add(a: i32, b: i32) i32 { return a + b + 1; }`)
+
+	ctx := context.Background()
+	ix, err := Open(ctx, root, Options{MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+
+	junit := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="zig">
+    <testcase classname="math_test" name="adds numbers" file="src/math_test.zig:1:40"><failure message="covered root"/></testcase>
+    <testcase classname="core_test" name="test.core logic"><failure message="missed by decl"/></testcase>
+    <testcase classname="test-core" name="step binary crash"><failure message="missed by custom build step"/></testcase>
+    <testcase classname="shared" name="helper failure" file="src/shared.zig"><failure message="ambiguous across math_test and core_test"/></testcase>
+  </testsuite>
+</testsuites>`
+	rep, err := ix.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{mustParseAudit(t, junit, "auto")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Clean || rep.Failed != 4 || len(rep.Missed) != 2 || len(rep.Unmapped) != 1 {
+		t.Fatalf("unexpected Zig audit report: %+v", rep)
+	}
+	if rep.Missed[0].Unit != "zig:.::test:src/core_test.zig" || rep.Missed[0].File != "src/core_test.zig" {
+		t.Errorf("missed[0] = %+v", rep.Missed[0])
+	}
+	if rep.Missed[1].Unit != "zig:.::test:src/core_test.zig" {
+		t.Errorf("missed[1] = %+v", rep.Missed[1])
+	}
+	if !strings.Contains(rep.Unmapped[0].Reason, "ambiguous across units") {
+		t.Errorf("unmapped[0] = %+v, want ambiguous across units", rep.Unmapped[0])
+	}
+}
+
+func TestAuditZigOpaqueWholeProject(t *testing.T) {
+	root := initAuditTestRepo(t, map[string]string{
+		"pkgs/z1/build.zig": `const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const dynamic_root = getDynamicRoot();
+    const t = b.addTest(.{ .root_source_file = b.path(dynamic_root) });
+    b.step("test", "test").dependOn(&b.addRunArtifact(t).step);
+}
+`,
+		"pkgs/z1/src/z1.zig":      `pub fn f() i32 { return 1; }`,
+		"pkgs/z1/src/z1_test.zig": `const z = @import("./z1.zig"); test "z1 opaque" { _ = z; }`,
+		"pkgs/z2/build.zig": `const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const t = b.addTest(.{ .root_source_file = b.path("src/z2_test.zig") });
+    b.step("test", "test").dependOn(&b.addRunArtifact(t).step);
+}
+`,
+		"pkgs/z2/src/z2.zig":      `pub fn g() i32 { return 2; }`,
+		"pkgs/z2/src/z2_test.zig": `const z = @import("./z2.zig"); test "z2 static" { _ = z; }`,
+	})
+	// 1. Doc-only edit -> Scope=none (0 units selected), proving an unselected opaque Zig failure maps to zig:pkgs/z1::all.
+	editRepoFile(t, root, "README.md", "# updated docs\n")
+
+	ctx := context.Background()
+	ix, err := Open(ctx, root, Options{MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+
+	junit := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="zig">
+  <testcase classname="z1_test" name="z1 opaque"><failure/></testcase>
+</testsuite>`
+	rep, err := ix.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{mustParseAudit(t, junit, "junit")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Clean || len(rep.Missed) != 1 || len(rep.Unmapped) != 0 {
+		t.Fatalf("expected 1 missed opaque Zig failure, got %+v", rep)
+	}
+	if rep.Missed[0].Unit != "zig:pkgs/z1::all" || rep.Missed[0].File != "pkgs/z1/src/z1_test.zig" {
+		t.Errorf("missed[0] = %+v", rep.Missed[0])
+	}
+
+	// 2. Code change selects zig:pkgs/z1::all (Whole: true) and zig:pkgs/z2::test:src/z2_test.zig, covering both failures.
+	editRepoFile(t, root, "pkgs/z2/src/z2.zig", `pub fn g() i32 { return 3; }`)
+	junitBoth := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="zig">
+  <testcase classname="z2_test" name="z2 static"><failure/></testcase>
+  <testcase classname="z1_test" name="z1 opaque"><failure/></testcase>
+</testsuite>`
+	rep, err = ix.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{mustParseAudit(t, junitBoth, "junit")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Clean || len(rep.Missed) != 0 || len(rep.Unmapped) != 0 {
+		t.Fatalf("expected clean report when opaque Zig project is selected, got %+v", rep)
+	}
+}
+
+func TestAuditElixirUmbrellaModulesAndWholeUnits(t *testing.T) {
+	root := initAuditTestRepo(t, map[string]string{
+		"mix.exs": `defmodule Umb.MixProject do
+  use Mix.Project
+  def project, do: [apps_path: "apps"]
+end
+`,
+		"apps/alpha/mix.exs": `defmodule Alpha.MixProject do
+  use Mix.Project
+  def project, do: [app: :alpha, deps: []]
+end
+`,
+		"apps/alpha/lib/alpha.ex": `defmodule Alpha do
+  def calc, do: 1
+end
+`,
+		"apps/alpha/test/alpha_test.exs": `defmodule Alpha.CalcTest do
+  use ExUnit.Case
+  test "calc", do: assert Alpha.calc() == 1
+end
+`,
+		"apps/alpha/test/dup_test.exs": `defmodule SharedSuiteTest do
+  use ExUnit.Case
+  test "alpha shared", do: assert Alpha.calc() == 1
+end
+`,
+		"apps/beta/mix.exs": `defmodule Beta.MixProject do
+  use Mix.Project
+  def project, do: [app: :beta, deps: []]
+end
+`,
+		"apps/beta/lib/beta.ex": `defmodule Beta do
+  def bill, do: 2
+end
+`,
+		"apps/beta/test/beta_test.exs": `defmodule Beta.BillTest do
+  use ExUnit.Case
+  test "bill", do: assert Beta.bill() == 2
+end
+`,
+		"apps/beta/test/dup_test.exs": `defmodule SharedSuiteTest do
+  use ExUnit.Case
+  test "beta shared", do: assert Beta.bill() == 2
+end
+`,
+		"apps/gamma/mix.exs": `defmodule Gamma.MixProject do
+  use Mix.Project
+  def project, do: [app: :gamma, test_paths: System.get_env("TP"), deps: []]
+end
+`,
+		"apps/gamma/lib/gamma.ex": `defmodule Gamma do
+  def run, do: :ok
+end
+`,
+		"apps/gamma/test/gamma_test.exs": `defmodule Gamma.OpaqueTest do
+  use ExUnit.Case
+  test "opaque", do: assert Gamma.run() == :ok
+end
+`,
+	})
+	editRepoFile(t, root, "apps/alpha/lib/alpha.ex", "defmodule Alpha do\n  def calc, do: 2\nend\n")
+
+	ctx := context.Background()
+	ix, err := Open(ctx, root, Options{MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+
+	// ExUnit junit_formatter report with Elixir.<Module> classnames and no `file=` attributes.
+	junit := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="ExUnit">
+    <testcase classname="Elixir.Alpha.CalcTest" name="test calc"><failure message="covered"/></testcase>
+    <testcase classname="Elixir.Beta.BillTest" name="test bill"><failure message="missed file unit"/></testcase>
+    <testcase classname="Elixir.Gamma.OpaqueTest" name="test opaque"><failure message="missed whole unit"/></testcase>
+    <testcase classname="Elixir.SharedSuiteTest" name="test shared"><failure message="ambiguous across alpha and beta"/></testcase>
+  </testsuite>
+</testsuites>`
+	rep, err := ix.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{mustParseAudit(t, junit, "junit")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Clean || rep.Failed != 4 || len(rep.Missed) != 1 || len(rep.Unmapped) != 1 {
+		t.Fatalf("unexpected Elixir audit report: %+v", rep)
+	}
+	if rep.Missed[0].File != "apps/beta/test/beta_test.exs" || rep.Missed[0].Unit != "apps/beta/test/beta_test.exs" {
+		t.Errorf("missed[0] = %+v", rep.Missed[0])
+	}
+	if !strings.Contains(rep.Unmapped[0].Reason, "ambiguous across units") {
+		t.Errorf("unmapped[0] = %+v", rep.Unmapped[0])
+	}
+
+	// Doc-only change -> Scope=none (0 units selected), proving Gamma.OpaqueTest maps to <elixir-all-tests:apps/gamma> when unselected.
+	editRepoFile(t, root, "apps/alpha/lib/alpha.ex", "defmodule Alpha do\n  def calc, do: 1\nend\n")
+	editRepoFile(t, root, "README.md", "# updated docs\n")
+	junitGamma := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="ExUnit">
+  <testcase classname="Elixir.Gamma.OpaqueTest" name="test opaque"><failure message="missed whole unit"/></testcase>
+</testsuite>`
+	rep, err = ix.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{mustParseAudit(t, junitGamma, "junit")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Clean || len(rep.Missed) != 1 || len(rep.Unmapped) != 0 {
+		t.Fatalf("expected 1 missed whole-unit Elixir failure on doc-only change, got %+v", rep)
+	}
+	if rep.Missed[0].File != "apps/gamma/test/gamma_test.exs" || rep.Missed[0].Unit != "<elixir-all-tests:apps/gamma>" {
+		t.Errorf("missed[0] = %+v", rep.Missed[0])
+	}
+}
+
+func TestAuditPolyglotNodeAndOpaqueZigUnmappedStayFailClosed(t *testing.T) {
+	// 1. Subdirectory opaque Zig (`zig:pkgs/z1::all`) + Node at repo root:
+	// an unmappable describe-only Node failure (and bare `name="root"` case name) must NEVER be swallowed by `zig:pkgs/z1::all` or `src/root.zig`.
+	subRoot := initAuditTestRepo(t, map[string]string{
+		"package.json":  `{"name":"poly","devDependencies":{"vitest":"^2.0.0"}}`,
+		"src/a.ts":      "export const a = 1;\n",
+		"src/a.test.ts": "import { a } from './a';\n",
+		"src/b.test.ts": "export const b = 1;\n",
+		"pkgs/z1/build.zig": `const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const path = if (true) "src/root.zig" else "src/alt.zig";
+    const tests = b.addTest(.{ .root_source_file = b.path(path) });
+    const step = b.step("test", "run");
+    step.dependOn(&b.addRunArtifact(tests).step);
+}
+`,
+		"pkgs/z1/src/root.zig": `const std = @import("std");
+test "zig check" {
+    try std.testing.expect(true);
+}
+`,
+	})
+	editRepoFile(t, subRoot, "src/a.ts", "export const a = 2;\n")
+
+	ctx := context.Background()
+	ix, err := Open(ctx, subRoot, Options{MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+
+	junitUnmapped := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Billing Suite">
+  <testcase classname="Billing Suite" name="root"><failure message="unmappable describe-only failure"/></testcase>
+</testsuite>`
+	ar := mustParseAudit(t, junitUnmapped, "junit")
+	ar.Source = filepath.Join(subRoot, "junit.xml")
+	rep, err := ix.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{ar})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Full || rep.Failed != 1 || len(rep.Unmapped) != 1 || len(rep.Warnings) == 0 {
+		t.Fatalf("polyglot unmapped Node failure was swallowed by opaque Zig: %+v", rep)
+	}
+
+	// 2. Root-level opaque Zig (`zig:.::all`) + Node at repo root with root `junit.xml`:
+	// `resDir == "."` shares `.` with Node, so an unmapped failure must still land in `rep.Unmapped`.
+	sameDirRoot := initAuditTestRepo(t, map[string]string{
+		"package.json":  `{"name":"poly-root","devDependencies":{"vitest":"^2.0.0"}}`,
+		"src/a.ts":      "export const a = 1;\n",
+		"src/a.test.ts": "import { a } from './a';\n",
+		"build.zig": `const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const path = if (true) "src/root.zig" else "src/alt.zig";
+    const tests = b.addTest(.{ .root_source_file = b.path(path) });
+    const step = b.step("test", "run");
+    step.dependOn(&b.addRunArtifact(tests).step);
+}
+`,
+		"src/root.zig": `const std = @import("std");
+test "root zig" {
+    try std.testing.expect(true);
+}
+`,
+	})
+	editRepoFile(t, sameDirRoot, "src/a.ts", "export const a = 2;\n")
+	ix2, err := Open(ctx, sameDirRoot, Options{MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix2.Close()
+
+	ar2 := mustParseAudit(t, junitUnmapped, "junit")
+	ar2.Source = filepath.Join(sameDirRoot, "junit.xml")
+	rep2, err := ix2.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{ar2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Full || rep2.Failed != 1 || len(rep2.Unmapped) != 1 || len(rep2.Warnings) == 0 {
+		t.Fatalf("root-level polyglot unmapped failure was swallowed by zig:.::all: %+v", rep2)
+	}
+}
+
+func TestAuditZigCrossDirTestRootAndElixirCustomPatternWhole(t *testing.T) {
+	// 1. Zig `addTest` pointing outside `pkgs/app` (`../shared/shared_test.zig`) importing a test-less sibling file.
+	zigRoot := initAuditTestRepo(t, map[string]string{
+		"pkgs/app/build.zig": `const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const tests = b.addTest(.{ .root_source_file = b.path("../shared/shared_test.zig") });
+    const step = b.step("test", "run");
+    step.dependOn(&b.addRunArtifact(tests).step);
+}
+`,
+		"pkgs/shared/helper.zig": `const std = @import("std");
+pub fn val() usize { return 7; }
+test "helper check" {
+    try std.testing.expectEqual(@as(usize, 7), val());
+}
+`,
+		"pkgs/shared/shared_test.zig": `const std = @import("std");
+const h = @import("helper.zig");
+test "shared root check" {
+    try std.testing.expectEqual(@as(usize, 7), h.val());
+}
+`,
+	})
+	editRepoFile(t, zigRoot, "README.md", "# doc only\n")
+
+	ctx := context.Background()
+	ixZig, err := Open(ctx, zigRoot, Options{MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ixZig.Close()
+
+	junitZig := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="zig">
+  <testcase classname="helper.test" name="test.helper check"><failure message="boom"/></testcase>
+</testsuite>`
+	repZig, err := ixZig.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{mustParseAudit(t, junitZig, "junit")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repZig.Clean || len(repZig.Missed) != 1 || repZig.Missed[0].Unit != "zig:pkgs/app::test:../shared/shared_test.zig" {
+		t.Fatalf("cross-dir Zig addTest attribution failed: %+v", repZig)
+	}
+
+	// 2. Elixir opaque project with dynamic `test_pattern` and non-`_test.exs` `*_spec.exs` files (RoleSource).
+	exRoot := initAuditTestRepo(t, map[string]string{
+		"mix.exs": `defmodule CustomPat.MixProject do
+  use Mix.Project
+  def project, do: [app: :custom_pat, test_pattern: System.get_env("TP"), deps: []]
+end
+`,
+		"lib/custom_pat.ex": `defmodule CustomPat do
+  def ok?, do: true
+end
+`,
+		"test/custom_pat_spec.exs": `defmodule CustomPat.MainSpec do
+  use ExUnit.Case
+  test "spec runs", do: assert CustomPat.ok?()
+end
+`,
+	})
+	editRepoFile(t, exRoot, "README.md", "# doc only\n")
+
+	ixEx, err := Open(ctx, exRoot, Options{MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ixEx.Close()
+
+	junitEx := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="ExUnit">
+  <testcase classname="Elixir.CustomPat.MainSpec" name="test spec runs"><failure message="spec failed"/></testcase>
+</testsuite>`
+	repEx, err := ixEx.Audit(ctx, Change{Base: "HEAD", Worktree: true}, []AuditResult{mustParseAudit(t, junitEx, "junit")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repEx.Clean || len(repEx.Missed) != 1 || repEx.Missed[0].Unit != "<elixir-all-tests:.>" || repEx.Missed[0].File != "test/custom_pat_spec.exs" {
+		t.Fatalf("custom test_pattern Elixir opaque attribution failed: %+v", repEx)
+	}
+}

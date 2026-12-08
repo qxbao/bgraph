@@ -32,7 +32,8 @@
 // Paths no module claims are the standard library (no dot) or external (go.sum widens their changes).
 //
 // A directory subtree that holds another ecosystem's project manifest (package.json, pyproject.toml, setup.py, setup.cfg, Cargo.toml,
-// pom.xml, build.gradle(.kts), settings.gradle(.kts), *.csproj/*.fsproj/*.vbproj) and no .go file anywhere below it is not owned by
+// pom.xml, build.gradle(.kts), settings.gradle(.kts), build.sbt, build.mill, build.sc, Gemfile, gems.rb, composer.json, Package.swift,
+// pubspec.yaml, CMakeLists.txt, meson.build, build.zig(.zon), mix.exs, *.csproj/*.fsproj/*.vbproj) and no .go file anywhere below it is not owned by
 // Go: its files are neither package files nor module-level files, so a frontend change under a root go.mod selects no Go unit.
 // //go:embed patterns and test string literals still reach files there (they do not depend on ownership). A Go test that reads such
 // a file through a path built at run time is not seen: the same gap class as run-time-built paths in general.
@@ -74,7 +75,7 @@ const Name = "go"
 const Runner = "go"
 
 // AnalyzerVersion: bump whenever the analysis rules change to invalidate stored analysis snapshots.
-const AnalyzerVersion = "go-9"
+const AnalyzerVersion = "go-10"
 
 // Eco is the Go ecosystem.
 type Eco struct {
@@ -350,9 +351,15 @@ func (b *builder) assign() {
 }
 
 // foreignManifests are the project manifests of the other ecosystems.
-var foreignManifests = map[string]bool{"package.json": true, "pyproject.toml": true, "setup.py": true, "setup.cfg": true,
-	"Cargo.toml": true, "pom.xml": true, "build.gradle": true, "build.gradle.kts": true, "settings.gradle": true,
-	"settings.gradle.kts": true}
+var foreignManifests = map[string]bool{
+	"package.json": true, "pyproject.toml": true, "setup.py": true, "setup.cfg": true,
+	"Cargo.toml": true, "pom.xml": true, "build.gradle": true, "build.gradle.kts": true,
+	"settings.gradle": true, "settings.gradle.kts": true,
+	"build.sbt": true, "build.mill": true, "build.sc": true,
+	"Gemfile": true, "gems.rb": true, "composer.json": true, "Package.swift": true,
+	"pubspec.yaml": true, "CMakeLists.txt": true, "meson.build": true,
+	"build.zig": true, "build.zig.zon": true, "mix.exs": true,
+}
 
 func isForeignManifest(base string) bool {
 	switch path.Ext(base) {

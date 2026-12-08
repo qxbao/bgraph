@@ -17,6 +17,10 @@ type settingsInfo struct {
 	rootName      string
 	// dynamic lists the constructs that make the project list or layout unknowable lexically.
 	dynamic []string
+	// catalogFiles maps build-relative version catalog TOML paths to their Gradle accessor names.
+	catalogFiles       map[string]string
+	defaultCatalogName string
+	catalogDynamic     []string
 }
 
 func normProjectPath(s string) string {
@@ -266,6 +270,7 @@ func parseSettings(src string, kotlin bool) settingsInfo {
 	if totalDirs != consumedDirs {
 		si.dynamic = append(si.dynamic, "projectDir assigned from a non-literal expression")
 	}
+	parseSettingsCatalogs(toks, &si)
 	return si
 }
 

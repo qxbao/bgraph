@@ -171,6 +171,9 @@ func (ix *Index) applyDartTests(ctx context.Context, in selector.Input, res sele
 	if why != "" {
 		return dartSkip(sel, res.UnitEco, why)
 	}
+	if res.Graph == nil {
+		return dartSkip(sel, res.UnitEco, "no graph")
+	}
 	if ix.stateDir == "" {
 		return dartSkip(sel, res.UnitEco, "no state directory: no records")
 	}
@@ -206,6 +209,20 @@ func (ix *Index) applyDartTests(ctx context.Context, in selector.Input, res sele
 		return dartSkip(sel, res.UnitEco, cwhy)
 	}
 
+	// Units the static graph reaches from a changed file through an edge the records cannot judge
+	// (fixture_data, pattern/glob, Flutter assets/host inputs, hooks...) stay kept.
+	reached := res.Graph.WalkTainted(res.ChangedSeeds, dartdyn.PlainEdge)
+	tainted := map[string]bool{}
+	for _, t := range sel.Tests {
+		files := t.Files
+		if len(files) == 0 {
+			files = []string{t.Unit}
+		}
+		if slices.ContainsFunc(files, func(f string) bool { return reached[f] }) {
+			tainted[t.Unit] = true
+		}
+	}
+
 	envOf := ix.dartUnitEnvs(dartProbe, flutterProbe, flutterErr, in.BaseTree)
 	byUnit := map[string]model.SelectedTest{}
 	for _, t := range sel.Tests {
@@ -230,6 +247,7 @@ func (ix *Index) applyDartTests(ctx context.Context, in selector.Input, res sele
 		Base:    in.BaseTree,
 		UnitEco: res.UnitEco,
 		Changed: changed,
+		Tainted: tainted,
 	})
 }
 

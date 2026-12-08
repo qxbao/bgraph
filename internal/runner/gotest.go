@@ -78,12 +78,14 @@ func goCommands(tests []model.SelectedTest, opt Options) ([]Command, []string) {
 		}
 		g.pkgs = append(g.pkgs, rel)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].mod != keys[j].mod {
-			return keys[i].mod < keys[j].mod
-		}
-		return keys[i].setup < keys[j].setup
-	})
+	if !opt.failFast() {
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].mod != keys[j].mod {
+				return keys[i].mod < keys[j].mod
+			}
+			return keys[i].setup < keys[j].setup
+		})
+	}
 	var cmds []Command
 	for _, k := range keys {
 		g := groups[k]
@@ -97,7 +99,7 @@ func goCommands(tests []model.SelectedTest, opt Options) ([]Command, []string) {
 			continue
 		}
 		if len(g.pkgs) > 0 {
-			c, n := batchWith(golang.Runner, k.mod, prefix, dedupe(g.pkgs), postArgs, g.rEnv, maxArgs(opt))
+			c, n := batchWith(golang.Runner, k.mod, prefix, dedupeOrder(g.pkgs, opt.failFast()), postArgs, g.rEnv, maxArgs(opt))
 			cmds = append(cmds, c...)
 			notes = append(notes, n...)
 		}

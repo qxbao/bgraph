@@ -158,7 +158,7 @@ const (
 )
 
 // AnalyzerVersion: bump whenever the analysis rules change to invalidate stored analysis snapshots.
-const AnalyzerVersion = "ruby-10"
+const AnalyzerVersion = "ruby-11"
 
 // Eco is the Ruby ecosystem.
 type Eco struct {
@@ -282,8 +282,14 @@ func exeCandidate(p string) bool {
 	return false
 }
 
-var foreignManifests = map[string]bool{"package.json": true, "pyproject.toml": true, "setup.py": true, "go.mod": true, "Cargo.toml": true,
-	"pom.xml": true, "build.gradle": true, "build.gradle.kts": true}
+var foreignManifests = map[string]bool{
+	"package.json": true, "pyproject.toml": true, "setup.py": true, "setup.cfg": true,
+	"go.mod": true, "Cargo.toml": true, "pom.xml": true,
+	"build.gradle": true, "build.gradle.kts": true, "settings.gradle": true, "settings.gradle.kts": true,
+	"build.sbt": true, "build.mill": true, "build.sc": true,
+	"composer.json": true, "Package.swift": true, "pubspec.yaml": true,
+	"CMakeLists.txt": true, "meson.build": true, "build.zig": true, "build.zig.zon": true, "mix.exs": true,
+}
 
 // Analyze analyzes tree t.
 func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.Analysis, error) {
@@ -322,7 +328,7 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 				b.gemfiles[path.Dir(p)] = p
 			}
 		}
-		if foreignManifests[base] || strings.HasSuffix(base, ".csproj") || strings.HasSuffix(base, ".fsproj") {
+		if foreignManifests[base] || strings.HasSuffix(base, ".csproj") || strings.HasSuffix(base, ".fsproj") || strings.HasSuffix(base, ".vbproj") {
 			b.foreign[path.Dir(p)] = true
 		}
 		switch {

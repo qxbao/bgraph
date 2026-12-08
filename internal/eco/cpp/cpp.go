@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/qxbao/bgraph/internal/classify"
 	"github.com/qxbao/bgraph/internal/eco"
@@ -16,11 +17,34 @@ import (
 
 const AnalyzerVersion = "cpp-6"
 
-type Eco struct{}
+type Eco struct {
+	mu    sync.Mutex
+	cache map[tree.Tree][]*project
+}
 
 func New() *Eco              { return &Eco{} }
 func (*Eco) Name() string    { return Name }
 func (*Eco) Version() string { return AnalyzerVersion }
+
+func (e *Eco) projectsOf(t tree.Tree) []*project {
+	if t == nil {
+		return nil
+	}
+	e.mu.Lock()
+	ps, ok := e.cache[t]
+	e.mu.Unlock()
+	if ok {
+		return ps
+	}
+	ps = discover(t)
+	e.mu.Lock()
+	if e.cache == nil || len(e.cache) >= 8 {
+		e.cache = map[tree.Tree][]*project{}
+	}
+	e.cache[t] = ps
+	e.mu.Unlock()
+	return ps
+}
 
 func manifestName(system string) string {
 	if system == CMake {
@@ -159,9 +183,9 @@ type builder struct {
 	suffixOK     map[string]bool
 }
 
-func (*Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.Analysis, error) {
+func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.Analysis, error) {
 	a := &eco.Analysis{}
-	projects := discover(t)
+	projects := e.projectsOf(t)
 	if len(projects) == 0 {
 		return a, nil
 	}

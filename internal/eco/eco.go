@@ -49,6 +49,55 @@ type Ecosystem interface {
 	ClassifyChange(p string, base, head tree.Tree, a *Analysis) ([]model.Widening, bool)
 }
 
+// NarrowInput is the per-change context passed to an Ecosystem implementing Narrower.
+type NarrowInput struct {
+	Path     string
+	BaseTree tree.Tree
+	HeadTree tree.Tree
+	Base     *Analysis
+	Head     *Analysis
+	Scanner  Scanner
+	// Incoming returns the direct reverse edges in the union graph pointing to node to (Edge.To == to).
+	Incoming func(to string) []model.Edge
+	// Unresolved is the union graph's unresolved import list.
+	Unresolved []model.Unresolved
+	// AlreadyReached reports nodes the precise walk from the changed files reaches whatever gets narrowed (nil: none known).
+	// Narrowing only removes what the skipped ownership edge alone would reach, so when the owner node, or every dependent
+	// the narrowing could prune, is already reached, an implementation returns NarrowResult{} before parsing anything:
+	// the selection is the same either way.
+	AlreadyReached func(node string) bool
+}
+
+// NarrowEdge identifies one direct edge (From depends on To, of Kind) to skip during the backward walk.
+type NarrowEdge struct {
+	From, To string
+	Kind     model.EdgeKind
+}
+
+// NarrowSeed is an additional walk seed added when SkipEdge is narrowed.
+type NarrowSeed struct {
+	Path   string
+	Reason string
+}
+
+// NarrowResult describes a fail-closed narrowing of one modified source file's graph propagation.
+// Narrowed=false leaves the standard backward walk unchanged.
+type NarrowResult struct {
+	Narrowed bool
+	// SkipEdge is the single direct ownership edge replaced by Seeds (other edges to Path, e.g. fixture_data or pattern, remain active).
+	SkipEdge NarrowEdge
+	// OwnUnit is the owning package's own test unit node (e.g. "<go:dir>"), if any, which always runs when present.
+	OwnUnit string
+	// Seeds are the exact nodes (OwnUnit and non-pruned direct dependents) seeded in place of traversing SkipEdge.
+	Seeds []NarrowSeed
+}
+
+// Narrower is an optional interface an Ecosystem may implement to fail-closed narrow backward propagation of a modified source file.
+// Implementations must fast-return NarrowResult{} in O(1) for non-eligible paths and return NarrowResult{} on any uncertainty.
+type Narrower interface {
+	NarrowChange(in NarrowInput) NarrowResult
+}
+
 // Within reports whether p lies inside directory dir (dir "." or "" contains everything).
 func Within(p, dir string) bool {
 	if dir == "" || dir == "." {

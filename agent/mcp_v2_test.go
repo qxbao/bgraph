@@ -323,6 +323,14 @@ func TestRepoStatusTool(t *testing.T) {
 		if len(rustOnly.Ecosystems) != 1 || rustOnly.Ecosystems[0].Eco != "rust" || len(rustOnly.Dynamic) != 1 || rustOnly.Dynamic[0].Eco != "rust" {
 			t.Fatalf("rust filter = %+v", rustOnly)
 		}
+		// Elixir has a dynamic layer: an entry even with no unit.
+		elixirOnly, err := tools.RepoStatus(ctx, RepoStatusInput{Eco: "elixir"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(elixirOnly.Ecosystems) != 1 || elixirOnly.Ecosystems[0].Eco != "elixir" || len(elixirOnly.Dynamic) != 1 || elixirOnly.Dynamic[0].Eco != "elixir" {
+			t.Fatalf("elixir filter = %+v", elixirOnly)
+		}
 		if _, err := tools.RepoStatus(ctx, RepoStatusInput{Eco: "cobol"}); err == nil {
 			t.Error("unknown ecosystem accepted")
 		}

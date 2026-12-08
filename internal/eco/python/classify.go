@@ -65,9 +65,29 @@ func hasPython(a *eco.Analysis) bool {
 	return false
 }
 
+func hasPythonTrees(a *eco.Analysis, base, head tree.Tree) bool {
+	if hasPython(a) {
+		return true
+	}
+	for _, t := range []tree.Tree{base, head} {
+		if t == nil {
+			continue
+		}
+		for _, f := range t.Files() {
+			if !skipPath(f) && strings.HasSuffix(f, ".py") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // projectDir returns the deepest Python project containing p ("." when none).
 func projectDir(a *eco.Analysis, p string) string {
 	best, bestDepth := ".", -1
+	if a == nil {
+		return best
+	}
 	for _, pr := range a.Projects {
 		if pr.Eco == Name && eco.Within(p, pr.Dir) {
 			d := strings.Count(pr.Dir, "/")
@@ -86,23 +106,81 @@ func w(reason, p, scope, detail string) model.Widening {
 	return model.Widening{Tier: model.TierModule, Reason: reason, Path: p, Scope: scope, Eco: Name, Detail: detail}
 }
 
+// manifestSeeds returns Python files within dir to seed into the graph walk when a project manifest changes,
+// so in-repo consumers in sibling projects importing modules from dir are selected too.
+func manifestSeeds(dir string, base, head tree.Tree, a *eco.Analysis) []string {
+	seen := map[string]bool{}
+	if a != nil {
+		for f, r := range a.Roles {
+			if (r == model.RoleSource || r == model.RoleTest || r == model.RoleConfig || r == model.RoleData) && eco.Within(f, dir) {
+				seen[f] = true
+			}
+		}
+	}
+	for _, t := range []tree.Tree{base, head} {
+		if t == nil {
+			continue
+		}
+		for _, f := range t.Files() {
+			if !skipPath(f) && eco.Within(f, dir) && (strings.HasSuffix(f, ".py") || strings.HasSuffix(f, ".pyi")) {
+				seen[f] = true
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for f := range seen {
+		out = append(out, f)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func withManifestSeeds(ws []model.Widening, base, head tree.Tree, a *eco.Analysis) []model.Widening {
+	for i := range ws {
+		if ws[i].Reason == model.ReasonManifestChanged && len(ws[i].Seeds) == 0 {
+			ws[i].Seeds = manifestSeeds(ws[i].Scope, base, head, a)
+		}
+	}
+	return ws
+}
+
 // ClassifyChange classifies pytest and packaging configuration (docs/ecosystems/python.md); uv.lock and poetry.lock are
 // compared at lockfile level L1 (lock.go, docs/lockfiles.md), every other dependency file stays at level L0.
 func (e *Eco) ClassifyChange(p string, base, head tree.Tree, a *eco.Analysis) ([]model.Widening, bool) {
-	if !hasPython(a) || skipPath(p) {
+	if skipPath(p) {
 		return nil, false
 	}
 	name := path.Base(p)
+	isNative := nativeExts[strings.ToLower(path.Ext(name))] || name == "meson.build" || name == "CMakeLists.txt"
+	switch {
+	case name == "pyproject.toml", name == "setup.cfg", name == "setup.py", name == "Pipfile",
+		name == "pytest.ini", name == ".pytest.ini", name == "pytest.toml", name == ".pytest.toml",
+		name == "tox.ini", name == "noxfile.py",
+		l1Formats[name], isLockfile(name), isRequirementsFile(p),
+		harmlessFile(name), isHarmlessScript(p), isNative:
+	default:
+		return nil, false
+	}
+	if !hasPythonTrees(a, base, head) {
+		return nil, false
+	}
 	dir := path.Dir(p)
 	switch {
 	case name == "pyproject.toml":
-		return classifyPyproject(p, base, head), true
+		return withManifestSeeds(classifyPyproject(p, base, head), base, head, a), true
 	case name == "setup.cfg":
-		return classifySetupCfg(p, base, head), true
+		return withManifestSeeds(classifySetupCfg(p, base, head), base, head, a), true
 	case name == "setup.py":
-		return []model.Widening{w(model.ReasonManifestChanged, p, dir, "setup.py is code that runs at build time")}, true
+		wd := w(model.ReasonManifestChanged, p, dir, "setup.py is code that runs at build time")
+		wd.Seeds = manifestSeeds(dir, base, head, a)
+		return []model.Widening{wd}, true
 	case name == "Pipfile":
-		return []model.Widening{w(model.ReasonManifestChanged, p, dir, "Pipfile (dependencies)")}, true
+		wd := w(model.ReasonManifestChanged, p, dir, "Pipfile (dependencies)")
+		wd.Seeds = manifestSeeds(dir, base, head, a)
+		return []model.Widening{wd}, true
 	case name == "pytest.ini" || name == ".pytest.ini" || name == "pytest.toml" || name == ".pytest.toml":
 		return []model.Widening{w(model.ReasonTestConfig, p, dir, "pytest configuration changed")}, true
 	case name == "tox.ini" || name == "noxfile.py":
@@ -113,7 +191,7 @@ func (e *Eco) ClassifyChange(p string, base, head tree.Tree, a *eco.Analysis) ([
 		return []model.Widening{w(model.ReasonLockChanged, p, projectDir(a, p), "dependency file at level L0 (resolved versions not compared)")}, true
 	case harmlessFile(name) || isHarmlessScript(p):
 		return nil, true
-	case nativeExts[strings.ToLower(path.Ext(name))] || name == "meson.build" || name == "CMakeLists.txt":
+	case isNative:
 		proj := projectDir(a, p)
 		if hasNativeBuild(proj, base, head) {
 			wd := w(model.ReasonUnknownFile, p, proj, "native extension source of Python project "+proj+": the compiled module is imported by tests")

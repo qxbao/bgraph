@@ -129,12 +129,12 @@ and per-task causes: [docs/benchmarks.md](docs/benchmarks.md).
 
 | | Ecosystem | Unit of selection | Runners and build tools |
 |:---:|---|---|---|
-| <img src="https://cdn.simpleicons.org/typescript" width="20" alt=""> | [**Node** (JS / TS, CJS / ESM)](docs/ecosystems/node.md) | test file | Vitest, Jest, Mocha, AVA, `node --test`, Playwright |
-| <img src="https://cdn.simpleicons.org/python" width="20" alt=""> | [**Python**](docs/ecosystems/python.md) | test file | pytest, Django's test runner |
-| <img src="https://cdn.simpleicons.org/rust/DEA584" width="20" alt=""> | [**Rust**](docs/ecosystems/rust.md) | Cargo target | `cargo test`, workspaces |
-| <img src="https://cdn.simpleicons.org/openjdk/ED8B00" width="20" alt=""> | [**JVM** (Java / Kotlin)](docs/ecosystems/jvm.md) | Maven module, Gradle project | Maven, Gradle (wrappers detected) |
+| <img src="https://cdn.simpleicons.org/typescript" width="20" alt=""> | [**Node** (JS / TS, CJS / ESM)](docs/ecosystems/node.md) | test file | Vitest, Jest, Playwright, Bun (`bun test`), Mocha, AVA, `node --test` (multi-runner packages supported) |
+| <img src="https://cdn.simpleicons.org/python" width="20" alt=""> | [**Python**](docs/ecosystems/python.md) | test file | pytest, stdlib `unittest`, Django's test runner (`uv run` / `poetry run` launchers) |
+| <img src="https://cdn.simpleicons.org/rust/DEA584" width="20" alt=""> | [**Rust**](docs/ecosystems/rust.md) | Cargo target | `cargo test`, `cargo nextest`, workspaces |
+| <img src="https://cdn.simpleicons.org/openjdk/ED8B00" width="20" alt=""> | [**JVM** (Java / Kotlin / Scala / Groovy)](docs/ecosystems/jvm.md) | Maven module, Gradle project, sbt subproject, Mill module | Maven, Gradle (incl. version catalog alias diffing), sbt, Mill (wrappers detected) |
 | <img src="https://cdn.simpleicons.org/dotnet" width="20" alt=""> | [**.NET** (C# / F# / VB)](docs/ecosystems/dotnet.md) | MSBuild project | `dotnet test` (VSTest, Microsoft.Testing.Platform) |
-| <img src="https://cdn.simpleicons.org/go" width="20" alt=""> | [**Go**](docs/ecosystems/go.md) | package | `go test`, modules, `go.work`, vendoring |
+| <img src="https://cdn.simpleicons.org/go" width="20" alt=""> | [**Go**](docs/ecosystems/go.md) | package | `go test`, modules, `go.work`, vendoring, fail-closed AST symbol narrowing |
 | <img src="https://cdn.simpleicons.org/php" width="20" alt=""> | [**PHP**](docs/ecosystems/php.md) | Composer project | PHPUnit, Pest |
 | <img src="https://cdn.simpleicons.org/ruby" width="20" alt=""> | [**Ruby**](docs/ecosystems/ruby.md) | test file | RSpec, Minitest, Test::Unit, Rails test, Cucumber, Bundler |
 | <img src="https://cdn.simpleicons.org/swift" width="20" alt=""> | [**Swift**](docs/ecosystems/swift.md) | SwiftPM test target or package | `swift test`, XCTest, Swift Testing |
@@ -143,21 +143,23 @@ and per-task causes: [docs/benchmarks.md](docs/benchmarks.md).
 | <img src="https://cdn.simpleicons.org/elixir" width="20" alt=""> | [**Elixir**](docs/ecosystems/elixir.md) | test file | `mix test` (ExUnit), Mix umbrellas, path dependencies |
 | <img src="https://cdn.simpleicons.org/zig/F7A41D" width="20" alt=""> | [**Zig**](docs/ecosystems/zig.md) | test root or project | `zig test`, `zig build test`, `build.zig`, `build.zig.zon` |
 
-Polyglot repositories work out of the box: every ecosystem selects independently, and a change in one does not select
-another's tests unless it is a shared input (CI definitions, toolchain pins).
+Polyglot repositories work out of the box: every ecosystem selects independently while cross-language contract specs
+(`.proto`, OpenAPI/Swagger, GraphQL `.graphql`/`.gql`, and SQL migrations/schemas) automatically link changed contract
+symbols to generated stubs and consumer tests across languages.
 
 ## Features
 
 | Feature | What it does |
 |---|---|
-| 🛡️ **Fail-closed by design** | Every uncertainty becomes a widening with a reason code (`dynamic_import`, `manifest_changed`, `lock_changed`, ...) and a suggested `bgraph.toml` entry. [Architecture](docs/architecture.md) |
-| 🔒 **Lockfile-aware** | `pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `uv.lock` and `poetry.lock` are compared by resolved dependency closure, so a bump selects only the projects it reaches; a `go.sum` change that only adds lines selects nothing. [Lockfiles](docs/lockfiles.md) |
-| ▶️ **Ready-to-run commands** | `bgraph command` prints runner commands for Vitest, pytest, Cargo, Maven, .NET, Go, PHPUnit, Pest, RSpec, Minitest, Cucumber, SwiftPM, CTest, Meson, `dart test`, `flutter test`, `mix test`, `zig test`, `zig build test` and more. [CLI](docs/cli.md#command) |
-| 🔍 **Explainable** | `bgraph explain` shows the dependency chain behind every selected test; `bgraph unresolved` lists what could not be read. [CLI](docs/cli.md#explain) |
-| ⚡ **Dynamic layer** | Optional per-test records narrow selections further for Python and Node test files, for JVM and .NET test classes, for Ruby and PHP test files by the methods and functions they ran, for Go and Rust test functions, and for Dart/Flutter test files. [Dynamic layer](docs/dynamic-layer.md) |
-| 🧪 **Shadow mode for CI** | Keep running the full suite while `bgraph audit` reports any failure the selection would have skipped. [Example workflow](docs/ci/shadow-github-actions.yml) |
-| 🤖 **Agent integration** | `bgraph agent install` tells coding agents to run the affected tests; `bgraph mcp` gives them `test_commands`, `affected_tests`, `dependents_of` and `explain_selection`. [Coding agents](docs/agents.md) |
-| 🧩 **Go library** | Embed the selector in your own tooling with `bgraph.Open` and `Index.Select`. |
+| 🛡️ **Fail-closed by design** | Every uncertainty becomes a widening with a reason code (`dynamic_import`, `manifest_changed`, `lock_changed`, `schema_contract_widened`, ...) and a suggested `bgraph.toml` entry. [Architecture](docs/architecture.md) |
+| 🎯 **Fine-grained static precision** | JS/TS pure re-export barrel narrowing, Go fail-closed AST diff-hunk-to-symbol narrowing, Gradle `libs.versions.toml` alias diffing, cross-language `.proto`/OpenAPI/GraphQL/SQL contract bridging, and opt-in comment/formatting no-op filtering (`--skip-noop`). [Configuration](docs/configuration.md#precision) |
+| 🔒 **Lockfile-aware (L1 & L2)** | `pnpm-lock.yaml` (incl. `pnpm-workspace.yaml` catalogs), `package-lock.json`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `uv.lock`, `poetry.lock`, `Gemfile.lock`, NuGet `packages.lock.json`, and `mix.lock` are compared by resolved dependency closure (with guarded import-level L2 for npm, pnpm, Bun, and pure-wheel `uv.lock`); `go.sum` additions select nothing. [Lockfiles](docs/lockfiles.md) |
+| ▶️ **Ready-to-run & CI-sharded commands** | `bgraph command` emits runner commands across all 13 ecosystems (applying `[runner_args]`, `[runner_env]` and `[runner_launcher]`), with decoupled fail-fast ordering (`--order fail-fast`), narrowed coverage-gate stripping (`--strip-coverage`), and timing-aware LPT CI sharding (`--shard I/N`, `--matrix-json`). [CLI](docs/cli.md#command) |
+| 🔍 **Explainable & zero-mutation simulation** | `bgraph impact` simulates pre-edit blast radius and bottleneck hubs without touching disk; `bgraph explain`, `bgraph dependents`, `bgraph unresolved`, `bgraph doctor` and zero-placeholder `bgraph init` inspect and configure any repository. [CLI](docs/cli.md) |
+| ⚡ **Dynamic layer (10 ecosystems) & uRTS** | Optional per-test records narrow selections for Python, Node, JVM, .NET, Ruby, PHP, Go, Rust, Dart/Flutter and Elixir (with `--resume`, `--shard I/N`, `dynamic merge`, portable JVM/.NET fingerprints, and `uRTS` parameter-level config slicing), alongside opt-in verifying-trace result caching (`--reuse-passed`). [Dynamic layer](docs/dynamic-layer.md) |
+| 🧪 **3-state shadow audit & graduation gates** | Keep running the full suite while `bgraph audit` checks JUnit XML, VSTest `.trx`, Jest/Vitest JSON, Playwright JSON and `go test -json` across all 13 ecosystems, separating `clean`, `missed_regression` and `missed_flaky` (Git-Tree-SHA invariant) with `--summary --markdown` and `--gate`. [CLI](docs/cli.md#audit) |
+| 🤖 **Agent-first MCP v3 & warm daemon** | `bgraph agent install` configures Claude Code, Codex, Cursor and VS Code; `bgraph mcp` (and optional `bgraph serve` / `bgraph mcp --remote`) serves 7 tools (`impact_preview`, `test_commands`, `affected_tests`, `dependents_of`, `explain_selection`, `unresolved_imports`, `repo_status`) with `compact`, `text_only` and fair `budget_tokens` water-filling. [Coding agents](docs/agents.md) |
+| 🧩 **Go library** | Embed the selector, impact simulator and agent tools in your own tooling with `bgraph.Open`, `Index.Select` and `Index.ImpactPreview`. |
 
 ## Install
 
@@ -198,12 +200,16 @@ bgraph needs `git` on `PATH`. In any repository:
 ```sh
 bgraph affected --base origin/main          # tests affected by your working tree
 bgraph affected --base A --head B --json    # between two commits, as JSON
-bgraph command  --base origin/main          # the commands to run them
+bgraph command  --base origin/main          # the commands to run them (--order fail-fast, --shard 1/4, --matrix-json)
+bgraph impact   tsconfig.json src/core.ts   # simulate pre-edit blast radius without touching disk
 bgraph explain  src/a.test.ts               # why a test was selected
-bgraph unresolved                           # what bgraph could not read, with suggested fixes
+bgraph doctor                               # diagnose repo, bgraph.toml, caches, ecosystems and dynamic layer
+bgraph init --write                         # synthesize a validated, zero-placeholder starter bgraph.toml
 ```
 
-Caches live in your user cache directory, never inside the repository.
+Caches (`scan.sqlite`, `BGS1` binary commit snapshots, dynamic records, audit history) live in your user cache directory
+(shared across git worktrees via `git-common-dir`, overridable with `$BGRAPH_CACHE_DIR` or `--state-dir`), never inside
+the repository.
 
 ## Built for coding agents
 
@@ -211,8 +217,8 @@ Give your agent the same selection it would get in CI, so it runs the right test
 suite:
 
 ```sh
-bgraph agent install --skill                 # a short guidance block in CLAUDE.md / AGENTS.md, and /bgraph-test
-claude mcp add bgraph -- bgraph mcp --root . # optional: the MCP tools
+bgraph agent install --skill --hook --mcp    # guidance block, /bgraph-test skill, PostToolUse hook, and MCP config (Claude, Cursor, VS Code, Codex)
+claude mcp add bgraph -- bgraph mcp --root . # or register directly with Claude Code
 ```
 
 The guidance is a few lines between markers, and `bgraph agent uninstall` removes it. Other MCP clients:
@@ -225,7 +231,14 @@ The guidance is a few lines between markers, and `bgraph agent uninstall` remove
 }
 ```
 
-The index stays warm for the whole session, so repeated queries return in milliseconds.
+The index stays warm for the whole session (including racy-safe working-tree analysis memoization), so repeated queries
+return in **`8–25 ms`** on 1.5k–4k-file repos (`~98–289 ms` on 12k+ files). Compared to a bare agent without bgraph
+(which either waits `30 s – 10+ min` per full-suite run or spends 2–5 `grep` turns risking silent misses), `bgraph mcp
+--text-only` adds only `~3.5k` prompt-cached tokens once per session and `~35–106` tokens per `test_commands` call —
+cutting typical edit-test loops by **`80%–95%+`** (e.g. `~88 s` full suite -> `0.19–0.53 s` on bgraph's own 62 packages)
+and paying back its prompt cost in 1–4 edits (or use CLI-only `bgraph agent install` without `--mcp` for just `~192`
+tokens total). Multi-process CLI and MCP setups can also share one background warm daemon via `bgraph serve` and
+`bgraph mcp --remote`. See [Bare agent vs. bgraph MCP](docs/agents.md#bare-agent-without-bgraph-vs-bgraph-mcp).
 
 ## In CI
 
@@ -270,8 +283,8 @@ steps:
 | `base` | see below | base ref or commit |
 | `mode` | `command` | `command` (runner commands), `affected` (selection JSON), `audit` (shadow mode; pass `--results FILE` in `args`) or `record` (dynamic-layer records) |
 | `root` | `.` | directory inside the repository |
-| `args` | | extra flags for the bgraph command: whitespace and newlines separate them, `'...'` or `"..."` group text with spaces (no escapes inside), backslashes are literal (Windows paths pass unchanged), a line starting with `#` is a comment |
-| `cache` | `false` | `true` keeps bgraph's scan cache and commit-analysis snapshots across runs with `actions/cache` (needs a release with `--state-dir`; with an older one the action warns and caches nothing) |
+| `args` | | extra flags for the bgraph command: whitespace and newlines separate them, `'...'` or `"..."` group text with spaces (no escapes inside), backslashes are literal (Windows paths pass unchanged), a line starting with `#` is a comment (e.g. `'--matrix-json --max-shards 8'` or `'--strip-coverage'`) |
+| `cache` | `false` | `true` keeps bgraph's scan cache, commit-analysis snapshots and audit history across runs with `actions/cache` (needs a release with `--state-dir`; with an older one the action warns and caches nothing) |
 | `records` | | records file: mode `record` writes it, the other modes import it first when it exists |
 | `repository` | `qxbao/bgraph` | repository whose release is installed (checksum-verified against that release); change it only to install a fork's build |
 
@@ -284,13 +297,17 @@ before the push on `push` (`HEAD~1` when that commit is unknown, e.g. for a new 
 | `full` | `'true'` when the full suite must run |
 | `commands` | the runner commands, one shell line each (mode `command`) |
 | `script` | path to a bash script that runs them with `set -e` (mode `command`) |
-| `json` | path to bgraph's JSON output (plan, selection or audit report) |
+| `json` | path to bgraph's JSON output (plan, selection, audit report or record summary) |
 | `clean` | mode `audit`: `'true'` when no failed test lies outside the selection |
 | `records` | mode `record`: path to the records file written |
+| `matrix` | mode `command` with `--matrix-json`: compact JSON shard matrix (`{"scope":...,"full":...,"shard_count":...,"include":[...]}`) |
+| `shard_count` | mode `command` with `--matrix-json`: number of non-empty test shards (`"0"` for scope `none` or `full`) |
+| `path` | path to the installed `bgraph` binary (its directory is also added to `PATH`) |
 
-A `full` selection is not an error: the step fails only when bgraph itself fails. Complete workflows:
-[selection](docs/ci/select-github-actions.yml), [shadow mode](docs/ci/shadow-github-actions.yml) and
-[dynamic-layer records with a shadow audit](docs/ci/record-github-actions.yml).
+A `full` selection is not an error: the step fails only when bgraph itself fails. Complete CI templates:
+[GitHub Actions selection](docs/ci/select-github-actions.yml), [GitHub Actions shadow mode](docs/ci/shadow-github-actions.yml),
+[GitHub Actions dynamic records](docs/ci/record-github-actions.yml), [GitLab CI](docs/ci/gitlab-ci.yml),
+[Buildkite](docs/ci/buildkite.pipeline.yml) and [CircleCI](docs/ci/circleci-config.yml).
 
 ## Documentation
 

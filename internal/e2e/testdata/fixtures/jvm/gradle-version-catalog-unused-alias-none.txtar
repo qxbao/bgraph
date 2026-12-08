@@ -1,0 +1,33 @@
+Gradle version catalog change to an unused alias selects no tests.
+-- base/settings.gradle --
+rootProject.name = 'demo'
+include ':core', ':other'
+-- base/gradle/libs.versions.toml --
+[versions]
+guava = "32.1.0-jre"
+unused = "1.0.0"
+
+[libraries]
+guava = { module = "com.google.guava:guava", version.ref = "guava" }
+-- base/core/build.gradle --
+plugins { id 'java' }
+dependencies {
+    implementation libs.guava
+}
+-- base/core/src/test/java/CoreTest.java --
+class CoreTest {}
+-- base/other/build.gradle --
+plugins { id 'java' }
+-- base/other/src/test/java/OtherTest.java --
+class OtherTest {}
+-- head/gradle/libs.versions.toml --
+[versions]
+guava = "32.1.0-jre"
+unused = "2.0.0"
+
+[libraries]
+guava = { module = "com.google.guava:guava", version.ref = "guava" }
+-- want --
+scope none
+noselect gradle::core
+noselect gradle::other

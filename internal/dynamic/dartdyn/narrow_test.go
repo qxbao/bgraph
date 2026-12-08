@@ -355,6 +355,51 @@ func TestArgvDoubleDashAndConflictingFlags(t *testing.T) {
 	}
 }
 
+func TestPlainEdgeAndTaintedUnits(t *testing.T) {
+	plain := []model.Edge{
+		{From: "test/a_test.dart", To: "lib/math.dart", Kind: model.EdgeImport},
+		{From: "lib/barrel.dart", To: "lib/math.dart", Kind: model.EdgeReExport},
+		{From: "<dart-exports:lib/barrel.dart>", To: "lib/math.dart", Kind: model.EdgeReExport},
+		{From: "<dart-exports:lib/barrel.dart>", To: "lib/barrel.dart", Kind: model.EdgeImplicit, Spec: "Dart export directives"},
+		{From: "lib/pkg.dart", To: "lib/part.dart", Kind: model.EdgeInclude},
+	}
+	for _, e := range plain {
+		if !PlainEdge(e) {
+			t.Errorf("PlainEdge(%+v) = false, want true", e)
+		}
+	}
+	nonPlain := []model.Edge{
+		{From: "test/a_test.dart", To: "lib/math.dart", Kind: model.EdgeFixtureData, Spec: "lib/math.dart"},
+		{From: "test/a_test.dart", To: "lib/**", Kind: model.EdgePattern, Spec: "lib/"},
+		{From: "test/a_test.dart", To: "test/flutter_test_config.dart", Kind: model.EdgeImplicit, Spec: "flutter_test_config.dart"},
+		{From: "test/a_test.dart", To: "hook/build.dart", Kind: model.EdgeImplicit, Spec: "native assets build hook"},
+		{From: "test/a_test.dart", To: "<flutter-assets:.>", Kind: model.EdgeImplicit, Spec: "flutter assets of app"},
+		{From: "other/a.go", To: "lib/math.dart", Kind: model.EdgeImport},
+	}
+	for _, e := range nonPlain {
+		if PlainEdge(e) {
+			t.Errorf("PlainEdge(%+v) = true, want false", e)
+		}
+	}
+
+	base := makeTree(nil)
+	head := makeTree(map[string]string{"lib/math.dart": strings.Replace(mathDart, "a * b", "a * b + 1", 1)})
+	sel := makeSel("lib/math.dart")
+	ch, why := Guard(sel, []dynamic.Change{modChange("lib/math.dart", model.RoleSource)}, base, head)
+	if why != "" {
+		t.Fatal(why)
+	}
+	out := Narrow(sel, Params{
+		Env:     func(model.SelectedTest) (string, string) { return "env1", "" },
+		Records: makeRecords(base, "env1"),
+		Base:    base,
+		UnitEco: unitEcoMap(),
+		Changed: ch,
+		Tainted: map[string]bool{"test/add_test.dart": true},
+	})
+	expectSelection(t, out, []string{"test/add_test.dart", "test/mul_test.dart"}, []string{"test/wide_test.dart"})
+}
+
 // A helper under test/ that some file imports is judged like any library file.
 func TestGuardImportedTestHelper(t *testing.T) {
 	helper := "int helper() {\n  return 42;\n}\n"

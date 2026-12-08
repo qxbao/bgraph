@@ -122,3 +122,77 @@ func TestConfigOrderFirstWins(t *testing.T) {
 		t.Errorf("root: %+v", c)
 	}
 }
+
+func TestUnittestRunnerDetection(t *testing.T) {
+	t.Run("pure_stdlib_unittest_project", func(t *testing.T) {
+		a := analyze(t, map[string]string{
+			"pyproject.toml":     "[project]\nname = 'stdlib-app'\ndependencies = ['requests>=2.0']\n",
+			"app/__init__.py":    "",
+			"app/calc.py":        "def add(a, b): return a + b\n",
+			"tests/__init__.py":  "",
+			"tests/base.py":      "import unittest\nclass BaseCase(unittest.TestCase): pass\n",
+			"tests/test_calc.py": "import unittest\nfrom app.calc import add\nclass CalcTest(unittest.TestCase):\n    def test_add(self): self.assertEqual(add(1, 2), 3)\n",
+			"tests/test_sub.py":  "from tests.base import BaseCase\nclass SubTest(BaseCase): pass\n",
+		})
+		got := map[string]string{}
+		for _, u := range a.Tests {
+			got[u.ID] = u.Runner
+		}
+		want := map[string]string{
+			"tests/test_calc.py": RunnerUnittest,
+			"tests/test_sub.py":  RunnerUnittest,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got units %v, want %v", got, want)
+		}
+		if a.Roles["tests/base.py"] != model.RoleSource {
+			t.Errorf("tests/base.py role = %q, want RoleSource", a.Roles["tests/base.py"])
+		}
+	})
+
+	t.Run("unittest_mock_alone_keeps_pytest", func(t *testing.T) {
+		a := analyze(t, map[string]string{
+			"pyproject.toml":    "[project]\nname = 'mock-only'\n",
+			"tests/test_api.py": "from unittest.mock import patch, MagicMock\nfrom unittest import mock\ndef test_ok(): assert True\n",
+		})
+		if len(a.Tests) != 1 || a.Tests[0].Runner != RunnerPytest {
+			t.Fatalf("expected RunnerPytest when only unittest.mock is imported, got %+v", a.Tests)
+		}
+	})
+
+	t.Run("declared_pytest_overrides_unittest_import", func(t *testing.T) {
+		a := analyze(t, map[string]string{
+			"pyproject.toml":       "[project]\nname = 'mixed'\n[dependency-groups]\ndev = ['pytest>=8.0']\n",
+			"tests/test_legacy.py": "import unittest\nclass Legacy(unittest.TestCase): pass\n",
+		})
+		if len(a.Tests) != 1 || a.Tests[0].Runner != RunnerPytest {
+			t.Fatalf("expected RunnerPytest when pytest is declared, got %+v", a.Tests)
+		}
+	})
+
+	t.Run("requirements_subdir_pytest_and_sibling_conftest_isolation", func(t *testing.T) {
+		// pytest declared in requirements/test.txt under root project "." must keep RunnerPytest.
+		aReq := analyze(t, map[string]string{
+			"requirements/test.txt": "pytest>=8.0\n",
+			"tests/test_legacy.py":  "import unittest\nclass Legacy(unittest.TestCase): pass\n",
+		})
+		if len(aReq.Tests) != 1 || aReq.Tests[0].Runner != RunnerPytest {
+			t.Fatalf("expected RunnerPytest when requirements/test.txt declares pytest, got %+v", aReq.Tests)
+		}
+
+		// A conftest.py inside a separate nested subproject must not force root "." unittest tests onto pytest.
+		aSub := analyze(t, map[string]string{
+			"tests/test_root.py":    "import unittest\nclass RootCase(unittest.TestCase): pass\n",
+			"sub/pyproject.toml":    "[project]\nname = 'sub'\n",
+			"sub/tests/conftest.py": "pass\n",
+			"sub/tests/test_sub.py": "def test_s(): assert True\n",
+		})
+		got := map[string]string{}
+		for _, u := range aSub.Tests {
+			got[u.ID] = u.Runner
+		}
+		if got["tests/test_root.py"] != RunnerUnittest || got["sub/tests/test_sub.py"] != RunnerPytest {
+			t.Fatalf("unexpected runners with sibling conftest: %v", got)
+		}
+	})
+}

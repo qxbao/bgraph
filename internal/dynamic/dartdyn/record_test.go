@@ -161,19 +161,147 @@ func TestRecordOfCompleteAndFaultInjection(t *testing.T) {
 	})
 }
 
+func TestRecordOfExternalPackageTransitiveAudit(t *testing.T) {
+	// Put simulated external pub packages in a sibling temp dir outside the repository root.
+	pubCache := t.TempDir()
+	writeExt := func(rel, content string) {
+		p := filepath.Join(pubCache, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 1. External package whose transitive helper imports dart:io (like package:glob / package:analyzer).
+	writeExt("glob/lib/glob.dart", "export 'src/reader.dart';\n")
+	writeExt("glob/lib/src/reader.dart", "import 'dart:io';\nString readAll(String p) => File(p).readAsStringSync();\n")
+	// 2. External package importing dart:ffi transitively (like package:sqlite3).
+	writeExt("sqlite3/lib/sqlite3.dart", "import 'src/native.dart';\nint open() => nativeOpen();\n")
+	writeExt("sqlite3/lib/src/native.dart", "import 'dart:ffi';\nint nativeOpen() => 0;\n")
+	// 3. External package that is 100% pure Dart (relative part + dart:math only).
+	writeExt("pure_math/lib/pure_math.dart", "import 'dart:math';\npart 'src/ops.dart';\nint square(int x) => x * x;\n")
+	writeExt("pure_math/lib/src/ops.dart", "part of '../pure_math.dart';\nint cube(int x) => x * x * x;\n")
+
+	now := time.Unix(1000, 0).UTC()
+	goodReporter := ReporterSummary{
+		Events: 4, Done: true, Success: true, Ran: 1, Passed: 1,
+		Suites: []SuiteInfo{{ID: 0, Platform: "vm", Path: "test/ext_test.dart"}},
+	}
+
+	runCase := func(t *testing.T, testSrc string) (bool, string) {
+		t.Helper()
+		files := map[string]string{
+			"lib/math.dart":      "int add(int a, int b) {\n  return a + b;\n}\n",
+			"test/ext_test.dart": testSrc,
+		}
+		root := t.TempDir()
+		for rel, content := range files {
+			p := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tool := filepath.Join(root, ".dart_tool")
+		if err := os.MkdirAll(tool, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfg := `{"configVersion":2,"packages":[` +
+			`{"name":"app","rootUri":"../","packageUri":"lib/","languageVersion":"3.4"},` +
+			`{"name":"glob","rootUri":"` + fileURI(filepath.Join(pubCache, "glob")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
+			`{"name":"sqlite3","rootUri":"` + fileURI(filepath.Join(pubCache, "sqlite3")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
+			`{"name":"pure_math","rootUri":"` + fileURI(filepath.Join(pubCache, "pure_math")) + `","packageUri":"lib/","languageVersion":"3.4"}` +
+			`]}`
+		if err := os.WriteFile(filepath.Join(tool, "package_config.json"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pc, err := LoadPackageConfig(root, ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := Unit{ID: "test/ext_test.dart", Project: ".", Runner: RunnerDart, PkgConfig: pc}
+		o := Outcome{
+			Unit: u.ID, CoverageFormat: "vm-json", Reporter: goodReporter,
+			Coverage: map[string]map[int]int{
+				fileURI(filepath.Join(root, "test", "ext_test.dart")): {1: 1, 2: 1},
+			},
+		}
+		r := RecordOf(o, u, tree.NewMapTree(files), root, "env1", "deadbeef", now)
+		return r.Complete, r.Incomplete
+	}
+
+	t.Run("unlisted external pub package fails closed", func(t *testing.T) {
+		complete, inc := runCase(t, "import 'package:unlisted_pkg/foo.dart';\nvoid main() {}\n")
+		if complete || !strings.Contains(inc, "unverified external package unlisted_pkg") {
+			t.Fatalf("got Complete=%v Incomplete=%q, want unverified external package unlisted_pkg", complete, inc)
+		}
+	})
+	t.Run("transitive dart:io inside resolved external package fails closed", func(t *testing.T) {
+		complete, inc := runCase(t, "import 'package:glob/glob.dart';\nvoid main() {}\n")
+		if complete || !strings.Contains(inc, "dart:io") || !strings.Contains(inc, "package:glob") {
+			t.Fatalf("got Complete=%v Incomplete=%q, want dart:io via package:glob", complete, inc)
+		}
+	})
+	t.Run("transitive dart:ffi inside resolved external package fails closed", func(t *testing.T) {
+		complete, inc := runCase(t, "import 'package:sqlite3/sqlite3.dart';\nvoid main() {}\n")
+		if complete || !strings.Contains(inc, "dart:ffi") || !strings.Contains(inc, "package:sqlite3") {
+			t.Fatalf("got Complete=%v Incomplete=%q, want dart:ffi via package:sqlite3", complete, inc)
+		}
+	})
+	t.Run("provably pure external package passes audit", func(t *testing.T) {
+		complete, inc := runCase(t, "import 'package:pure_math/pure_math.dart';\nimport 'package:test/test.dart';\nvoid main() {}\n")
+		if !complete || inc != "" {
+			t.Fatalf("got Complete=%v Incomplete=%q, want complete record for pure external package", complete, inc)
+		}
+	})
+}
+
 // fileURI is the file: URI the Dart VM reports for the absolute path abs (file:///C:/x on Windows, file:///x elsewhere).
 func fileURI(abs string) string {
 	return "file:///" + strings.TrimPrefix(filepath.ToSlash(abs), "/")
 }
 
-// A package whose name only starts like a source-reading one is not flagged.
+// A package whose name only starts like a source-reading one is not flagged as a source-reading package.
 func TestAuditDartSourcePackagePrefixes(t *testing.T) {
+	pubCache := t.TempDir()
+	for rel, content := range map[string]string{
+		"build_config/lib/build_config.dart": "int one() => 1;\n",
+		"analyzer_x/lib/a.dart":              "int two() => 2;\n",
+	} {
+		p := filepath.Join(pubCache, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	tool := filepath.Join(root, ".dart_tool")
+	if err := os.MkdirAll(tool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"configVersion":2,"packages":[` +
+		`{"name":"app","rootUri":"../","packageUri":"lib/","languageVersion":"3.4"},` +
+		`{"name":"build_config","rootUri":"` + fileURI(filepath.Join(pubCache, "build_config")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
+		`{"name":"analyzer_x","rootUri":"` + fileURI(filepath.Join(pubCache, "analyzer_x")) + `","packageUri":"lib/","languageVersion":"3.4"}` +
+		`]}`
+	if err := os.WriteFile(filepath.Join(tool, "package_config.json"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pc, err := LoadPackageConfig(root, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, src := range []string{
 		"import 'package:build_config/build_config.dart';\n",
 		"import 'package:analyzer_x/a.dart';\n",
 		"import 'package:app/build.dart';\n",
 	} {
-		if r := auditDartSource("test/a_test.dart", []byte(src)); len(r) != 0 {
+		if r, _ := auditDartSource("test/a_test.dart", []byte(src), root, pc, nil); len(r) != 0 {
 			t.Errorf("%q: unexpected reasons %v", src, r)
 		}
 	}

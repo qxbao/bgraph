@@ -12,8 +12,8 @@ runs `mix` or the Erlang VM to decide.
 | Unit IDs | Repo-relative path of the test file, e.g. `apps/core/test/math_test.exs`; `<elixir-all-tests:DIR>` for a whole-project unit, e.g. `<elixir-all-tests:.>` |
 | Runners | `mix test` (ExUnit) |
 | Manifests and configuration | `mix.exs`, `config/*.exs` (and custom `config_path`), `.formatter.exs`, `.credo.exs`, `.dialyzer_ignore.exs` |
-| Lockfile | `mix.lock` at [L0](../lockfiles.md) |
-| Dynamic layer | None |
+| Lockfile | `mix.lock` at [L1](../lockfiles.md) (falls back to L0 on opaque manifests or parse errors) |
+| Dynamic layer | Per-test-file narrowing via BEAM `:cover` (`elixir-cover-1`, off by default; [dynamic layer §15](../dynamic-layer.md#15-elixir-per-test-file-narrowing)) |
 
 ## Supported layouts
 
@@ -71,7 +71,7 @@ file units. It is selected whenever anything is selected or widened.
 |---|---|
 | `mix.exs`, comment-only or blank-line edit | none |
 | `mix.exs`, semantic change, addition, or removal | `module`, `manifest_changed` (or `config_is_code` if opaque): the project, all child apps if it is an umbrella root, and every transitive `in_umbrella` / `path:` consumer |
-| `mix.lock` | `module`, `lock_changed` at L0: every Mix project sharing the lockfile, umbrella children, and transitive consumers |
+| `mix.lock` | `module`, `lock_changed` at [L1](../lockfiles.md#level-l1): Mix projects (and umbrella children) whose resolved Hex/Git dependency closure changed, plus transitive `in_umbrella` / `path:` consumers; falls back to L0 on opaque `mix.exs` manifests or parse errors |
 | `config/*.exs` (or custom `config_path`), comment-only edit | none |
 | `config/*.exs` (or custom `config_path`), semantic change | `module`, `test_config_changed`: every owning Mix project, umbrella children, and transitive consumers |
 | `src/**/*.{erl,hrl,xrl,yrl}` under a Mix project | `module`, `unknown_file`: the project, umbrella children, and transitive `in_umbrella` / `path:` consumers |
@@ -117,7 +117,9 @@ such as `<elixir-all-tests:apps/core>`. A target that matches no unit makes the 
 
 ## Known gaps and over-selection
 
-- `mix.lock` is handled at L0: any lockfile change selects every Elixir project sharing that lockfile.
+- `mix.lock` is compared at L1 per Mix project (umbrella apps whose resolved Hex/Git closure is unchanged select
+  nothing), but falls back to L0 when `mix.exs` has computed dependencies or when `mix.lock` does not parse; within an
+  affected project, L2 per-module external import narrowing is not modeled.
 - Every `.ex`/`.exs` file under `test/support/` (and non-`lib` literal `elixirc_paths`) is linked implicitly to every
   test in that Mix project, so editing a support helper selects all tests of that project.
 - Macro-generated modules (`defmodule unquote(name)`) cannot be resolved statically; unresolved references targeting an
@@ -133,6 +135,7 @@ such as `<elixir-all-tests:apps/core>`. A target that matches no unit makes the 
 - [Architecture](../architecture.md)
 - [Configuration](../configuration.md)
 - [Lockfiles](../lockfiles.md)
+- [Dynamic layer](../dynamic-layer.md#15-elixir-per-test-file-narrowing)
 - [Roadmap](../roadmap.md)
 - [Mix documentation](https://hexdocs.pm/mix/Mix.html)
 - [ExUnit documentation](https://hexdocs.pm/ex_unit/ExUnit.html)

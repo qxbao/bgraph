@@ -116,6 +116,8 @@ func TestHarmless(t *testing.T) {
 		".github/ISSUE_TEMPLATE/bug.md", ".github/ISSUE_TEMPLATE/config.yml",
 		".github/PULL_REQUEST_TEMPLATE.md", ".github/PULL_REQUEST_TEMPLATE/x.md",
 		".github/FUNDING.yml", ".mailmap",
+		".mcp.json", ".claude/settings.json", ".claude/settings.local.json",
+		".codex/hooks.json", ".codex/config.toml", ".cursor/mcp.json", ".vscode/mcp.json",
 	}
 	for _, p := range yes {
 		if !Harmless(p) {

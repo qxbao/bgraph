@@ -6,16 +6,42 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 
 	"github.com/qxbao/bgraph/agent"
 	"github.com/qxbao/bgraph/internal/gitx"
 )
 
 const agentUsage = `Usage:
-  bgraph agent install   [--root DIR] [--target auto|claude|agents|claude,agents] [--skill] [--hook] [--mcp] [--json]
+  bgraph agent install   [--root DIR] [--target auto|claude|agents|claude,agents] [--skill] [--hook] [--mcp[=auto|all|claude,cursor,vscode,codex]] [--mcp-target auto|all|claude,cursor,vscode,codex] [--json]
   bgraph agent uninstall [--root DIR] [--json]
   bgraph agent hook      (PostToolUse hook of Claude Code and Codex: reads the hook input on stdin)
 `
+
+type mcpInstallFlag struct {
+	enabled bool
+	targets []agent.MCPTarget
+}
+
+func (m *mcpInstallFlag) IsBoolFlag() bool { return true }
+func (m *mcpInstallFlag) String() string   { return strconv.FormatBool(m.enabled) }
+func (m *mcpInstallFlag) Set(v string) error {
+	if b, err := strconv.ParseBool(v); err == nil {
+		m.enabled = b
+		if !b {
+			m.targets = nil
+		}
+		return nil
+	}
+	ts, err := agent.ParseMCPTargets(v)
+	if err != nil {
+		return err
+	}
+	m.enabled = true
+	m.targets = ts
+	return nil
+}
 
 // runAgent installs or removes the agent guidance, or runs the hook.
 func runAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -39,13 +65,15 @@ func runAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	root := fs.String("root", ".", "directory inside the repo")
 	asJSON := fs.Bool("json", false, "print the changes as JSON")
-	var target *string
-	var skill, hook, mcp *bool
+	var target, mcpTarget *string
+	var skill, hook *bool
+	var mcp mcpInstallFlag
 	if sub == "install" {
 		target = fs.String("target", "auto", "instruction files: claude (CLAUDE.md), agents (AGENTS.md), both, or auto (the existing ones, both when none)")
 		skill = fs.Bool("skill", false, "also write the bgraph-test skill")
 		hook = fs.Bool("hook", false, "also add the PostToolUse hook (Claude Code: .claude/settings.local.json, Codex: .codex/hooks.json)")
-		mcp = fs.Bool("mcp", false, "also add the bgraph MCP server to .mcp.json")
+		fs.Var(&mcp, "mcp", "also add the bgraph MCP server (auto-detects .mcp.json, .cursor/mcp.json, .vscode/mcp.json, .codex/config.toml; or =claude,cursor,vscode,codex|all)")
+		mcpTarget = fs.String("mcp-target", "", "MCP host targets: auto, all, or comma-separated claude,cursor,vscode,codex (implies --mcp when non-empty)")
 	}
 	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -56,6 +84,20 @@ func runAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if fs.NArg() != 0 {
 		fmt.Fprintf(stderr, "agent %s: extra arguments: %v\n", sub, fs.Args())
 		return 2
+	}
+	var mcpTargets []agent.MCPTarget
+	mcpEnabled := mcp.enabled
+	if sub == "install" {
+		mcpTargets = mcp.targets
+		if raw := strings.TrimSpace(*mcpTarget); raw != "" {
+			ts, err := agent.ParseMCPTargets(raw)
+			if err != nil {
+				fmt.Fprintln(stderr, "error:", err)
+				return 2
+			}
+			mcpEnabled = true
+			mcpTargets = ts
+		}
 	}
 	repo, err := gitx.Open(context.Background(), *root)
 	if err != nil {
@@ -72,7 +114,7 @@ func runAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 2
 		}
-		changes, err = agent.Install(repoRoot, agent.InstallOptions{Targets: ts, Skill: *skill, Hook: *hook, MCP: *mcp})
+		changes, err = agent.Install(repoRoot, agent.InstallOptions{Targets: ts, Skill: *skill, Hook: *hook, MCP: mcpEnabled, MCPTargets: mcpTargets})
 		if err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1

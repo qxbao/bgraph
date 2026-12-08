@@ -145,6 +145,11 @@ func fullSuiteSegment(f []string) bool {
 		return noPositional(trimDashDash(args[1:]))
 	case "pytest", "py.test":
 		return noPositional(args) && !hasFlag(args, "-k")
+	case "unittest":
+		if len(args) > 0 && args[0] == "discover" {
+			return !hasFlag(args[1:], "-k") && !hasFlag(args[1:], "-p") && !hasFlag(args[1:], "--pattern")
+		}
+		return noPositional(args) && !hasFlag(args, "-k")
 	case "cargo":
 		if len(args) > 0 && args[0] == "nextest" {
 			args = args[1:]
@@ -155,7 +160,8 @@ func fullSuiteSegment(f []string) bool {
 			return false
 		}
 		before, _ := cutDashDash(args[1:])
-		return noPositional(before) && !hasFlag(before, "-p") && !hasFlag(before, "--package") && !hasFlag(before, "--test")
+		return noPositional(before) && !hasFlag(before, "-p") && !hasFlag(before, "--package") && !hasFlag(before, "--test") &&
+			!hasFlag(before, "-E") && !hasFlag(before, "--filter-expr")
 	case "mvn", "mvnw":
 		return (has(args, "test") || has(args, "verify")) && !hasPrefix(args, "-Dtest=") && !hasFlag(args, "-pl") && !hasFlag(args, "--projects")
 	case "gradle", "gradlew":

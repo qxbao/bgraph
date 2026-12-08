@@ -35,22 +35,54 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/qxbao/bgraph/internal/eco"
 	"github.com/qxbao/bgraph/internal/glob"
 	"github.com/qxbao/bgraph/internal/model"
+	"github.com/qxbao/bgraph/internal/rules"
 	exscan "github.com/qxbao/bgraph/internal/scan/elixir"
 	"github.com/qxbao/bgraph/internal/tree"
 )
 
 // Eco is the Elixir ecosystem.
-type Eco struct{}
+type Eco struct {
+	rules *rules.File
+	mu    sync.Mutex
+	cache map[tree.Tree]*repo
+}
 
 // New creates the Elixir ecosystem.
-func New() *Eco { return &Eco{} }
+func New(rf ...*rules.File) *Eco {
+	var r *rules.File
+	if len(rf) > 0 {
+		r = rf[0]
+	}
+	return &Eco{rules: r}
+}
 
 func (*Eco) Name() string    { return Name }
 func (*Eco) Version() string { return AnalyzerVersion }
+
+func (e *Eco) repoOf(t tree.Tree) *repo {
+	if t == nil {
+		return nil
+	}
+	e.mu.Lock()
+	r, ok := e.cache[t]
+	e.mu.Unlock()
+	if ok {
+		return r
+	}
+	r = loadRepo(t)
+	e.mu.Lock()
+	if e.cache == nil || len(e.cache) >= 8 {
+		e.cache = map[tree.Tree]*repo{}
+	}
+	e.cache[t] = r
+	e.mu.Unlock()
+	return r
+}
 
 var elixirTriggers = []string{"**/*.ex", "**/*.exs"}
 
@@ -86,7 +118,7 @@ type builder struct {
 // Analyze analyzes tree t.
 func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.Analysis, error) {
 	a := &eco.Analysis{}
-	r := loadRepo(t)
+	r := e.repoOf(t)
 	if r == nil {
 		return a, nil
 	}

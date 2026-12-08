@@ -63,6 +63,8 @@ type Mapper struct {
 	Trust bool // trust_native_env: native libraries outside the repository are accepted
 	// SystemDirs: directories of the operating system's own native libraries (accepted like the JDK's).
 	SystemDirs []string
+	// ArtifactRoots overrides DefaultArtifactRoots when canonicalizing external archive paths into portable keys.
+	ArtifactRoots *ArtifactRoots
 }
 
 // DefaultSystemDirs are the operating system library directories.
@@ -433,6 +435,10 @@ func Records(m *Mapper, units []UnitResult, forks []*Fork, env, collector, commi
 			byClass[key{d, c}] = append(byClass[key{d, c}], f)
 		}
 	}
+	roots := DefaultArtifactRoots(nil)
+	if m.ArtifactRoots != nil {
+		roots = *m.ArtifactRoots
+	}
 	var out []dynamic.Record
 	for _, ur := range units {
 		u := ur.Unit
@@ -482,7 +488,7 @@ func Records(m *Mapper, units []UnitResult, forks []*Fork, env, collector, commi
 					if r.Artifacts == nil {
 						r.Artifacts = map[string]string{}
 					}
-					r.Artifacts[p] = d
+					r.Artifacts[CanonicalizeArtifact(p, roots)] = d
 				}
 				for d := range deps {
 					if k := m.Tree.Key(d); k != "" {

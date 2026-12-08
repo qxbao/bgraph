@@ -41,6 +41,12 @@ func IsWholeUnitID(id string) bool {
 	return ok
 }
 
+// DynamicSource reports whether p is an Elixir source file (.ex or .exs) observed by the BEAM :cover dynamic layer.
+func DynamicSource(p string) bool {
+	ext := path.Ext(p)
+	return ext == ".ex" || ext == ".exs"
+}
+
 // ParseWholeUnitID extracts the project directory from a WholeUnitID.
 func ParseWholeUnitID(id string) (string, bool) {
 	s, ok := strings.CutPrefix(id, wholePrefix)

@@ -685,7 +685,7 @@ func (a *acc) declared(from, name string) bool {
 	}
 	for d := dirOf(from); ; d = path.Dir(d) {
 		pj, _ := a.pkg(d)
-		if pj != nil && (pj.HasDep(name) || pj.HasDep(types)) {
+		if pj != nil && (pj.HasDep(name) || pj.HasDep(types) || (name == "bun" && pj.HasDep("bun-types"))) {
 			return true
 		}
 		if d == "." {
@@ -764,7 +764,7 @@ func (r *Resolver) ResolvePattern(from, spec, suffix string) Result {
 	if spec == "" {
 		return Result{Class: ClassUnknown, Detail: "dynamic specifier without static prefix"}
 	}
-	if strings.HasPrefix(spec, "node:") {
+	if strings.HasPrefix(spec, "node:") || strings.HasPrefix(spec, "bun:") {
 		return Result{Class: ClassBuiltin}
 	}
 	a := newAcc(r)

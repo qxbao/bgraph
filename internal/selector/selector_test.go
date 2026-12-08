@@ -540,3 +540,65 @@ func TestParallelAnalyzePanicIsAnError(t *testing.T) {
 		t.Fatalf("detail = %q, want the panic with its stack", got)
 	}
 }
+
+type baseHeadStubEco struct {
+	name        string
+	baseA, head *eco.Analysis
+	baseTree    tree.Tree
+}
+
+func (e baseHeadStubEco) Name() string    { return e.name }
+func (e baseHeadStubEco) Version() string { return "1" }
+func (e baseHeadStubEco) Analyze(_ context.Context, t tree.Tree, _ eco.Scanner) (*eco.Analysis, error) {
+	if t == e.baseTree {
+		return e.baseA, nil
+	}
+	return e.head, nil
+}
+func (e baseHeadStubEco) ClassifyChange(string, tree.Tree, tree.Tree, *eco.Analysis) ([]model.Widening, bool) {
+	return nil, false
+}
+
+func TestUnclaimedDeletedManifestConfigLockWidensFailClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+		role model.Role
+	}{
+		{"manifest", "app/Manifest.toml", model.RoleManifest},
+		{"config", "app/runner.cfg", model.RoleConfig},
+		{"lock", "app/deps.lock", model.RoleLock},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bt := tree.NewMapTree(map[string]string{
+				tc.path:      "v=1\n",
+				"app/a.test": "test\n",
+			})
+			ht := tree.NewMapTree(map[string]string{
+				"app/a.test": "test\n",
+			})
+			unit := model.TestUnit{Eco: "stub", ID: "app/a.test", Project: "app", Files: []string{"app/a.test"}}
+			proj := eco.Project{Eco: "stub", Dir: "app"}
+			baseA := &eco.Analysis{
+				Projects: []eco.Project{proj},
+				Tests:    []model.TestUnit{unit},
+				Roles:    map[string]model.Role{tc.path: tc.role, "app/a.test": model.RoleTest},
+			}
+			headA := &eco.Analysis{
+				Projects: []eco.Project{proj},
+				Tests:    []model.TestUnit{unit},
+				Roles:    map[string]model.Role{"app/a.test": model.RoleTest},
+			}
+			res := selector.Run(context.Background(), selector.Input{
+				Base: "b", Head: "h", BaseTree: bt, HeadTree: ht,
+				Changed: []selector.Changed{{Path: tc.path, Status: 'D', OldMode: "100644"}},
+				Ecos:    []eco.Ecosystem{baseHeadStubEco{name: "stub", baseA: baseA, head: headA, baseTree: bt}},
+				Scanner: scancache.New(),
+			})
+			if res.Selection.Scope != model.TierModule || len(res.Selection.Tests) != 1 || res.Selection.Tests[0].Unit != "app/a.test" {
+				t.Fatalf("unclaimed %s must widen fail-closed, got scope=%s tests=%+v widening=%+v",
+					tc.name, res.Selection.Scope, res.Selection.Tests, res.Selection.Widening)
+			}
+		})
+	}
+}

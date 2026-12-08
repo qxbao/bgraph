@@ -1,0 +1,38 @@
+Gemfile.lock formatting-only edit leaves closures unchanged and selects no tests.
+-- base/Gemfile --
+source "https://rubygems.org"
+gem "rack"
+-- base/spec/root_spec.rb --
+x = 1
+-- base/Gemfile.lock --
+GEM
+  remote: https://rubygems.org/
+  specs:
+    rack (3.0.9)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  rack
+
+BUNDLED WITH
+   2.5.6
+-- head/Gemfile.lock --
+GEM
+  remote: https://rubygems.org/
+  specs:
+    rack (3.0.9)
+
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  rack
+
+BUNDLED WITH
+   2.5.6
+-- want --
+scope none
+noselect spec/root_spec.rb

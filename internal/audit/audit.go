@@ -46,14 +46,59 @@ type Failure struct {
 	// Package is the Go import path of the failed test's package (go-json only). Go test units are packages, so the
 	// failure maps to the unit by import path instead of by file.
 	Package string
+	// Flaky is true when the test report explicitly flagged this case with <flakyFailure>, <flakyError>, or Playwright
+	// status="flaky" (note: <failure>+<rerunFailure> means failed on initial attempt and every retry, so Flaky is false).
+	Flaky bool
+	// DurationSec is the reported execution duration in seconds when > 0.
+	DurationSec float64
+}
+
+// CaseOutcome is the execution outcome of an observed test case for flake & duration tracking.
+type CaseOutcome string
+
+const (
+	OutcomePass   CaseOutcome = "PASS"
+	OutcomeFail   CaseOutcome = "FAIL"
+	OutcomeFlaked CaseOutcome = "FLAKED"
+)
+
+// TestCase is one executed (non-skipped) test case observed in a results file, used to populate per-unit duration
+// medians for LPT sharding and Git-Tree-SHA pass/fail flake history.
+type TestCase struct {
+	Test        string
+	Outcome     CaseOutcome
+	DurationSec float64
+	Candidates  []string
+	Classname   string
+	Suite       string
+	Case        string
+	Storage     string
+	Package     string
+}
+
+// PassedCase is one passing (never failed, errored, skipped, or flaky-retried) test case parsed from a results file.
+// It carries the same location metadata as Failure so TASTING result caching can attribute passes unambiguously.
+type PassedCase struct {
+	Test       string
+	Candidates []string
+	Classname  string
+	Suite      string
+	Case       string
+	Storage    string
+	Package    string
+	DurationMs int64
 }
 
 // Result is the parsed content of one results file.
 type Result struct {
-	Source   string // path of the results file ("" when parsed from memory)
-	Format   string // the concrete format (never "auto")
-	Total    int    // test cases seen
-	Failures []Failure
+	Source   string       // path of the results file ("" when parsed from memory)
+	Format   string       // the concrete format (never "auto")
+	Total    int          // test cases seen
+	Failures []Failure    // failed or errored test cases
+	Cases    []TestCase   // all executed (non-skipped) test cases with outcome and duration
+	Passed   []PassedCase // passing (never failed, errored, skipped, or flaky-retried) test cases
+	Flaky    []Failure    // retried-and-passed / flaky test cases (never in Failures or Passed)
+	Skipped  []Failure    // skipped / pending / disabled / not-executed test cases (never in Failures or Passed)
 }
 
 // Parse reads and parses a results file. format is one of Formats.

@@ -12,8 +12,8 @@ as text.
 |---|---|
 | Granularity | Cargo target |
 | Unit ID format | `<pkgdir>::<kind>[:<name>]`, e.g. `crates/core::lib`, `crates/core::test:api`, `.::bin:mytool` |
-| Runners | `cargo test` |
-| Manifests/configs read | `Cargo.toml` (packages, workspaces, target tables, dependencies, `[patch]`, `[replace]`), `build.rs`; `.cargo/config(.toml)` is classified on change but not parsed |
+| Runners | `cargo test`, optional `cargo nextest` (`[options] rust_runner = "auto" \| "cargo" \| "nextest"` or `--rust-runner`; doc-tests always run via `cargo test --doc`) |
+| Manifests/configs read | `Cargo.toml` (packages, workspaces, target tables, dependencies, `[patch]`, `[replace]`), `build.rs`; `.cargo/config(.toml)` and `.config/nextest.toml` are classified on change |
 | Lockfiles (and level) | `Cargo.lock` v3/v4, level L1 by default (L2 behaves as L1); see [lockfiles](../lockfiles.md) |
 | Dynamic layer | optional, off by default ([dynamic layer §13](../dynamic-layer.md#13-rust-per-test-function-narrowing)) |
 
@@ -115,7 +115,7 @@ build-dependency crates are library nodes like any other: changing one selects i
 | `Cargo.toml` that does not parse (either tree) | additionally `full` (`unknown_import`) on any change under its directory |
 | `Cargo.lock` | `module`, `lock_changed`, per package whose resolved closure changed (L1); see below |
 | `.cargo/config` or `.cargo/config.toml` at the repo root | `full`, `global_input` |
-| `.cargo/config(.toml)` below the root | `module`, `test_config_changed`, scoped to the directory that holds `.cargo/` |
+| `.cargo/config(.toml)` below the root, or `.config/nextest.toml` | `module`, `test_config_changed`, scoped to the owning directory (or repo root for `.config/nextest.toml` at the root) |
 | `clippy.toml`, `.clippy.toml`, `rustfmt.toml`, `.rustfmt.toml`, `deny.toml` | `none` |
 | `rust-toolchain`, `rust-toolchain.toml` (any depth) | `full`, `global_input` (global widening table) (`module` over its subtree when below the root with `[options] nested_global_inputs = "subtree"`) |
 
@@ -170,6 +170,7 @@ $ bgraph command --base origin/main
 - A unit ID that cannot be parsed runs the whole package: `--all-targets` plus the `--doc` command.
 - Cargo commands are not split into batches.
 - When the optional [Rust dynamic layer](../dynamic-layer.md#13-rust-per-test-function-narrowing) (`[dynamic_layer] ecosystems = ["rust"]`, off by default) narrows a `lib`, `bin` or `test` target, `bgraph command` emits a dedicated command with `-- --exact <name>...` for the kept test functions, or `--no-run` when none is kept (so compilation still runs). If the filter exceeds the command-line limit, the target runs whole with a note.
+- **cargo-nextest**: when `--rust-runner nextest` is passed (or `[options] rust_runner = "nextest"`, or `rust_runner = "auto"` when `.config/nextest.toml` is present), non-doc targets emit `cargo nextest run -p <package> <targets>` (with `-E 'test(=name1) | test(=name2)'` filtersets or `--no-run` for dynamic-layer function filters), while `doc` units continue to emit `cargo test -p <package> --doc` because nextest does not execute rustdoc tests.
 - Running a subset with `-p` can unify features differently from a full workspace run; `bgraph command` prints that note
   whenever the plan contains Cargo commands.
 

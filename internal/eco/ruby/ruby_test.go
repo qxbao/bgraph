@@ -184,3 +184,38 @@ func TestFeatureSuffixUnion(t *testing.T) {
 		t.Fatal("files below fixtures are never units")
 	}
 }
+
+func TestForeignManifestsAllEcosystems(t *testing.T) {
+	a, _ := analyze(t, map[string]string{
+		"Gemfile":             "source 'https://rubygems.org'\n",
+		"spec/app_spec.rb":    "RSpec.describe('app') {}\n",
+		"php/composer.json":   "{}",
+		"php/config.yaml":     "a: 1\n",
+		"ios/Package.swift":   "// swift-tools-version:5.9\n",
+		"ios/info.yml":        "a: 1\n",
+		"mobile/pubspec.yaml": "name: m\n",
+		"mobile/l10n.yaml":    "a: 1\n",
+		"cpp/CMakeLists.txt":  "project(c)\n",
+		"cpp/cfg.yml":         "a: 1\n",
+		"cpp2/meson.build":    "project('c2')\n",
+		"cpp2/cfg.yml":        "a: 1\n",
+		"zig/build.zig":       "pub fn build() void {}\n",
+		"zig/cfg.yml":         "a: 1\n",
+		"ex/mix.exs":          "defmodule E.MixProject do end\n",
+		"ex/cfg.yml":          "a: 1\n",
+		"scala/build.sbt":     "name := \"s\"\n",
+		"scala/cfg.yml":       "a: 1\n",
+		"mill/build.mill":     "object app\n",
+		"mill/cfg.yml":        "a: 1\n",
+		"net/App.vbproj":      "<Project/>\n",
+		"net/cfg.yml":         "a: 1\n",
+	})
+	for _, foreignData := range []string{
+		"php/config.yaml", "ios/info.yml", "mobile/l10n.yaml", "cpp/cfg.yml", "cpp2/cfg.yml",
+		"zig/cfg.yml", "ex/cfg.yml", "scala/cfg.yml", "mill/cfg.yml", "net/cfg.yml",
+	} {
+		if r, ok := a.roles[foreignData]; ok {
+			t.Errorf("foreign subtree file %s was claimed by Ruby with role %q", foreignData, r)
+		}
+	}
+}

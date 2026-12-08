@@ -189,6 +189,7 @@ mkdir -p "$tmp"
 # Extract any explicit --state-dir from `extra` so `dynamic import` uses the same store, or configure a portable
 # workspace cache directory when `cache: true` is enabled.
 user_state_dir=""
+is_matrix=0
 idx=0
 while [ "$idx" -lt "${#extra[@]}" ]; do
   arg="${extra[$idx]}"
@@ -200,6 +201,9 @@ while [ "$idx" -lt "${#extra[@]}" ]; do
       if [ $((idx + 1)) -lt "${#extra[@]}" ]; then
         user_state_dir="${extra[$((idx + 1))]}"
       fi
+      ;;
+    --matrix-json | -matrix-json | --matrix-json=true | -matrix-json=true)
+      is_matrix=1
       ;;
   esac
   idx=$((idx + 1))
@@ -273,6 +277,8 @@ scope=""
 commands=""
 clean=""
 records=""
+matrix=""
+shard_count=""
 if [ -n "${RECORDS:-}" ]; then
   records=$(posix "$RECORDS")
 fi
@@ -300,37 +306,58 @@ field() {
 code=0
 case "$mode" in
   command)
-    "$bin" command --root "$root" ${cmd_state_flags[@]+"${cmd_state_flags[@]}"} --base "$base" --json ${extra[@]+"${extra[@]}"} >"$json" || code=$?
-    [ "$code" -eq 0 ] || err "bgraph command failed (exit $code)"
-    scope=$(field scope)
-    has_cmds=0
-    if command -v jq >/dev/null 2>&1; then
-      notes=$(jq -r '.notes[]? // empty' "$json" | tr -d '\r')
-      commands=$(jq -r '.commands[]?.shell // empty' "$json" | tr -d '\r')
-      if [ -z "$commands" ] && jq -e '(.commands // [] | length) > 0' "$json" >/dev/null 2>&1; then
-        has_cmds=1
+    if [ "$is_matrix" -eq 1 ]; then
+      "$bin" command --root "$root" ${cmd_state_flags[@]+"${cmd_state_flags[@]}"} --base "$base" ${extra[@]+"${extra[@]}"} >"$json" || code=$?
+      [ "$code" -eq 0 ] || err "bgraph command --matrix-json failed (exit $code)"
+      scope=$(field scope)
+      shard_count=$(field shard_count)
+      if command -v jq >/dev/null 2>&1; then
+        notes=$(jq -r '.notes[]? // empty' "$json" | tr -d '\r')
+        matrix=$(jq -c '{scope: .scope, full: .full, shard_count: .shard_count, total_units: .total_units, include: .include}' "$json" | tr -d '\r')
+      else
+        notes=$(json_array_lines notes "$json")
+        matrix=$(tr -d '\r\n' <"$json" | sed 's/[[:space:]]\{1,\}/ /g')
       fi
+      printf '# scope: %s (matrix: %s shards)\n' "$scope" "${shard_count:-0}"
+      if [ -n "$notes" ]; then
+        while IFS= read -r n; do
+          printf '# %s\n' "$n"
+        done <<<"$notes"
+      fi
+      { echo "set -e"; } >"$script"
     else
-      notes=$(json_array_lines notes "$json")
-      commands=$(json_array_lines shell "$json")
-      if [ -z "$commands" ] && grep -q '^      "argv": \[' "$json"; then
-        has_cmds=1
-      fi
-    fi
-    # Backward compatibility with older bgraph releases whose `command --json` omits `shell`.
-    if [ -z "$commands" ] && [ "$has_cmds" -eq 1 ]; then
-      "$bin" command --root "$root" ${cmd_state_flags[@]+"${cmd_state_flags[@]}"} --base "$base" ${extra[@]+"${extra[@]}"} >"$out/commands.txt" || code=$?
+      "$bin" command --root "$root" ${cmd_state_flags[@]+"${cmd_state_flags[@]}"} --base "$base" --json ${extra[@]+"${extra[@]}"} >"$json" || code=$?
       [ "$code" -eq 0 ] || err "bgraph command failed (exit $code)"
-      commands=$(grep -v '^#' "$out/commands.txt" | grep -v '^[[:space:]]*$' | tr -d '\r' || true)
+      scope=$(field scope)
+      has_cmds=0
+      if command -v jq >/dev/null 2>&1; then
+        notes=$(jq -r '.notes[]? // empty' "$json" | tr -d '\r')
+        commands=$(jq -r '.commands[]?.shell // empty' "$json" | tr -d '\r')
+        if [ -z "$commands" ] && jq -e '(.commands // [] | length) > 0' "$json" >/dev/null 2>&1; then
+          has_cmds=1
+        fi
+      else
+        notes=$(json_array_lines notes "$json")
+        commands=$(json_array_lines shell "$json")
+        if [ -z "$commands" ] && grep -q '^      "argv": \[' "$json"; then
+          has_cmds=1
+        fi
+      fi
+      # Backward compatibility with older bgraph releases whose `command --json` omits `shell`.
+      if [ -z "$commands" ] && [ "$has_cmds" -eq 1 ]; then
+        "$bin" command --root "$root" ${cmd_state_flags[@]+"${cmd_state_flags[@]}"} --base "$base" ${extra[@]+"${extra[@]}"} >"$out/commands.txt" || code=$?
+        [ "$code" -eq 0 ] || err "bgraph command failed (exit $code)"
+        commands=$(grep -v '^#' "$out/commands.txt" | grep -v '^[[:space:]]*$' | tr -d '\r' || true)
+      fi
+      printf '# scope: %s\n' "$scope"
+      if [ -n "$notes" ]; then
+        while IFS= read -r n; do
+          printf '# %s\n' "$n"
+        done <<<"$notes"
+      fi
+      [ -z "$commands" ] || printf '%s\n' "$commands"
+      { echo "set -e"; [ -z "$commands" ] || printf '%s\n' "$commands"; } >"$script"
     fi
-    printf '# scope: %s\n' "$scope"
-    if [ -n "$notes" ]; then
-      while IFS= read -r n; do
-        printf '# %s\n' "$n"
-      done <<<"$notes"
-    fi
-    [ -z "$commands" ] || printf '%s\n' "$commands"
-    { echo "set -e"; [ -z "$commands" ] || printf '%s\n' "$commands"; } >"$script"
     ;;
   affected)
     "$bin" affected --root "$root" ${cmd_state_flags[@]+"${cmd_state_flags[@]}"} --base "$base" --json ${extra[@]+"${extra[@]}"} >"$json" || code=$?
@@ -373,11 +400,70 @@ delim="bgraph_$(date +%s)_$RANDOM$RANDOM"
   echo "json=$(native "$json")"
   echo "script=$(native "$script")"
   echo "clean=$clean"
+  echo "shard_count=$shard_count"
+  echo "matrix=$matrix"
   if [ "$mode" = "record" ]; then echo "records=$(native "$records")"; else echo "records="; fi
   echo "commands<<$delim"
   [ -z "$commands" ] || printf '%s\n' "$commands"
   echo "$delim"
 } >>"$GITHUB_OUTPUT"
+
+widening_remedy() {
+  case "$1" in
+    no_base) printf '%s' 'Checkout full git history (`fetch-depth: 0`)' ;;
+    lock_changed) printf '%s' 'Set `[lockfile] level = "L2"` in `bgraph.toml`' ;;
+    global_input) printf '%s' 'Set `[options] nested_global_inputs = "subtree"` or add `[[rule]]` in `bgraph.toml`' ;;
+    unknown_file | unreferenced_file) printf '%s' 'Declare `[[rule]]` (`affects = "none"` or owning project) in `bgraph.toml`' ;;
+    dynamic_import) printf '%s' 'Declare `[[dynamic]]` `loads` in `bgraph.toml`' ;;
+    config_is_code | test_config_changed) printf '%s' 'Declare `[[config]]` or enable `[dynamic_layer]` recording' ;;
+    generated_output) printf '%s' 'Declare `[[generated]]` in `bgraph.toml`' ;;
+    manifest_changed) printf '%s' 'Enable `[dynamic_layer]` recording (`bgraph record`) to narrow manifest changes' ;;
+    unknown_import | ambiguous_import) printf '%s' 'Run `bgraph unresolved` and scope in `bgraph.toml`' ;;
+    diff_too_large) printf '%s' 'Adjust `[options] max_changed` in `bgraph.toml`' ;;
+    *) printf '%s' 'Enable `[dynamic_layer]` recording or add a scoping `[[rule]]` in `bgraph.toml`' ;;
+  esac
+}
+
+widening_rows() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -r '(.widening // [])[:15][] | [(.reason // ""), (.tier // ""), ((if (.path // "") != "" then .path elif (.scope // "") != "" then .scope else "(repo)" end) | gsub("\\|"; "\\|"))] | join("\u001f")' "$json" 2>/dev/null | tr -d '\r' || true
+  else
+    awk '
+      function unesc(s,    out, i, n, c, nx) {
+        out = ""
+        n = length(s)
+        i = 1
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c != "\\" || i == n) { out = out c; i++; continue }
+          nx = substr(s, i + 1, 1)
+          if (nx == "\"" || nx == "\\" || nx == "/") { out = out nx; i += 2; continue }
+          if (nx == "t") { out = out " "; i += 2; continue }
+          out = out "\\" nx
+          i += 2
+        }
+        return out
+      }
+      /^  "widening": \[\]/ { next }
+      /^  "widening": \[/ { in_w = 1; next }
+      in_w && /^  \]/ { in_w = 0; next }
+      !in_w { next }
+      /^    \{/ { r = ""; t = ""; p = ""; s = ""; next }
+      /^      "reason": "/ { line = $0; sub(/\r$/, "", line); sub(/^      "reason": "/, "", line); sub(/",?$/, "", line); r = unesc(line); next }
+      /^      "tier": "/ { line = $0; sub(/\r$/, "", line); sub(/^      "tier": "/, "", line); sub(/",?$/, "", line); t = unesc(line); next }
+      /^      "path": "/ { line = $0; sub(/\r$/, "", line); sub(/^      "path": "/, "", line); sub(/",?$/, "", line); p = unesc(line); next }
+      /^      "scope": "/ { line = $0; sub(/\r$/, "", line); sub(/^      "scope": "/, "", line); sub(/",?$/, "", line); s = unesc(line); next }
+      /^    \}/ {
+        loc = (p != "" ? p : (s != "" ? s : "(repo)"))
+        gsub(/\|/, "\\|", loc)
+        if (r != "" && count < 15) {
+          printf "%s\037%s\037%s\n", r, t, loc
+          count++
+        }
+      }
+    ' "$json" | tr -d '\r'
+  fi
+}
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
@@ -387,6 +473,10 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
       echo "Recorded $(field recorded) of $(field units) units: $(field complete) complete, $(field incomplete) incomplete, $(field failed) failed (records: \`$(native "$records")\`)"
     else
       echo "Scope: \`$scope\` (base \`$base\`)"
+      if [ "$is_matrix" -eq 1 ]; then
+        echo
+        echo "Active matrix shards: \`${shard_count:-0}\`"
+      fi
       if [ "$full" = "true" ]; then
         echo
         echo "The full test suite must run."
@@ -395,6 +485,21 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         echo '```sh'
         printf '%s\n' "$commands"
         echo '```'
+      fi
+      wrows=$(widening_rows)
+      if [ -n "$wrows" ]; then
+        echo
+        echo "<details>"
+        echo "<summary>Why selection widened &amp; how to shrink it</summary>"
+        echo
+        echo "| Reason | Tier | Path / Scope | How to shrink |"
+        echo "|---|---|---|---|"
+        while IFS=$'\037' read -r wr wt wp; do
+          [ -n "$wr" ] || continue
+          printf '| `%s` | `%s` | `%s` | %s |\n' "$wr" "$wt" "$wp" "$(widening_remedy "$wr")"
+        done <<<"$wrows"
+        echo
+        echo "</details>"
       fi
       [ -z "$clean" ] || { echo; echo "Audit clean: \`$clean\`"; }
     fi

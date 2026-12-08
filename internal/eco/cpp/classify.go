@@ -26,9 +26,9 @@ func configSystem(f string) string {
 	return ""
 }
 
-func (*Eco) ClassifyChange(f string, base, head tree.Tree, _ *eco.Analysis) ([]model.Widening, bool) {
+func (e *Eco) ClassifyChange(f string, base, head tree.Tree, _ *eco.Analysis) ([]model.Widening, bool) {
 	if reason := dependencyManagerReason(f); reason != "" {
-		return classifyDependencyManager(f, reason, base, head)
+		return e.classifyDependencyManager(f, reason, base, head)
 	}
 	system := manifestSystem(f)
 	manifest := system != ""
@@ -38,7 +38,7 @@ func (*Eco) ClassifyChange(f string, base, head tree.Tree, _ *eco.Analysis) ([]m
 			return nil, false
 		}
 	}
-	before, after := discover(base), discover(head)
+	before, after := e.projectsOf(base), e.projectsOf(head)
 	affected := map[string][2]*project{}
 	for i, projects := range [][]*project{before, after} {
 		for _, p := range projects {
@@ -89,11 +89,11 @@ func dependencyManagerReason(f string) string {
 	return ""
 }
 
-func classifyDependencyManager(f, reason string, base, head tree.Tree) ([]model.Widening, bool) {
+func (e *Eco) classifyDependencyManager(f, reason string, base, head tree.Tree) ([]model.Widening, bool) {
 	dir := path.Dir(f)
 	scopes := map[string]bool{}
 	for _, side := range []tree.Tree{base, head} {
-		for _, p := range discover(side) {
+		for _, p := range e.projectsOf(side) {
 			if eco.Within(p.dir, dir) || eco.Within(f, p.dir) {
 				scopes[p.dir] = true
 			}

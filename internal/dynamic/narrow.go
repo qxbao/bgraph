@@ -8,12 +8,14 @@ import (
 
 	"github.com/qxbao/bgraph/internal/classify"
 	"github.com/qxbao/bgraph/internal/eco/dart"
+	"github.com/qxbao/bgraph/internal/eco/elixir"
 	"github.com/qxbao/bgraph/internal/eco/jvm"
 	"github.com/qxbao/bgraph/internal/eco/node"
 	"github.com/qxbao/bgraph/internal/eco/php"
 	"github.com/qxbao/bgraph/internal/eco/rust"
 	"github.com/qxbao/bgraph/internal/model"
 	"github.com/qxbao/bgraph/internal/rules"
+	"github.com/qxbao/bgraph/internal/urts"
 )
 
 // Change is one changed file as the guards of docs/dynamic-layer.md §2 see it.
@@ -42,6 +44,9 @@ type Params struct {
 	BaseOID func(p string) string
 	Records []Record          // records of any ecosystem/environment: Narrow picks the ones for (Eco, unit, Env)
 	UnitEco map[string]string // selected unit ID → ecosystem (selector.Result.UnitEco)
+	// ConfigDiffs maps modified declarative config file paths to their non-empty Δ_params keys (uRTS).
+	// Only files with valid parses on both base and head and non-empty Δ_params appear here.
+	ConfigDiffs map[string][]string
 }
 
 // sourceFile reports whether p is a source file kind the ecosystem's collector observes when it is loaded (docs/dynamic-layer.md §2).
@@ -65,6 +70,8 @@ var sourceFile = map[string]func(p string) bool{
 	"rust": rust.DynamicSource,
 	// dart: the Dart/Flutter per-test-file layer (docs/dynamic-layer.md §14, package dartdyn) has its own guards and narrowing.
 	"dart": dart.DynamicSource,
+	// elixir: the Elixir BEAM :cover per-test-file layer (package elixirdyn) has its own guards and narrowing.
+	"elixir": elixir.DynamicSource,
 }
 
 // Supported reports whether eco has a dynamic layer.
@@ -90,6 +97,13 @@ func Declared(rf *rules.File, p string) bool {
 
 // Guard returns "" when sel may be narrowed for eco at all (docs/dynamic-layer.md §2), or the reason it may not.
 func Guard(sel model.Selection, changes []Change, eco string) string {
+	return GuardWithConfigs(sel, changes, eco, nil)
+}
+
+// GuardWithConfigs is Guard augmented with uRTS declarative config diffs: a modified regular declarative config file
+// present in configDiffs (with valid base+head parse and non-empty Δ_params, not global/claimed/declared/rule/linked)
+// may proceed to per-unit parameter-key matching in Narrow.
+func GuardWithConfigs(sel model.Selection, changes []Change, eco string, configDiffs map[string][]string) string {
 	isSource, ok := sourceFile[eco]
 	if !ok {
 		return "no dynamic layer for ecosystem " + eco
@@ -107,6 +121,7 @@ func Guard(sel model.Selection, changes []Change, eco string) string {
 	}
 	for _, c := range changes {
 		var why string
+		isURTSConfig := len(configDiffs[c.Path]) > 0 && !c.Global && !c.Claimed && !c.Declared && !c.Rule
 		switch {
 		case c.Status != 'M':
 			why = fmt.Sprintf("status %c (only modifications of existing files are observable: an addition can shadow a module, a deletion or rename changes loading)", c.Status)
@@ -116,6 +131,8 @@ func Guard(sel model.Selection, changes []Change, eco string) string {
 			why = "mode " + c.NewMode + " is not a regular file"
 		case c.Linked:
 			why = "read through a symbolic link (the recorded path may be the link's)"
+		case isURTSConfig:
+			// Permitted for per-unit uRTS key-intersection checking in Narrow.
 		case !isSource(c.Path):
 			if !docFile(c) {
 				why = "not a " + eco + " source file the collector observes, nor an unreferenced documentation file"
@@ -218,7 +235,7 @@ func Narrow(sel model.Selection, changes []Change, p Params) model.Selection {
 	if !hasCandidate {
 		return sel // nothing the dynamic layer could remove
 	}
-	if why := Guard(sel, changes, p.Eco); why != "" {
+	if why := GuardWithConfigs(sel, changes, p.Eco, p.ConfigDiffs); why != "" {
 		return Skip(sel, p.Eco, why)
 	}
 	always := AlwaysRun(sel)
@@ -250,13 +267,23 @@ func Narrow(sel model.Selection, changes []Change, p Params) model.Selection {
 				keep = "record not usable: " + why
 			} else {
 				var hit []string
+				var urtsWhy []string
 				for _, c := range sel.Changed {
+					if delta := p.ConfigDiffs[c]; len(delta) > 0 {
+						if k, reason := urts.Match(c, delta, rec.EnvKeys, rec.ConfigKeys, rec.WildcardEnv); k {
+							urtsWhy = append(urtsWhy, reason)
+						}
+						continue
+					}
 					if _, ok := rec.Deps[c]; ok {
 						hit = append(hit, c)
 					}
 				}
-				if len(hit) > 0 {
+				switch {
+				case len(hit) > 0:
 					keep = "recorded dependencies include the changed file " + strings.Join(hit, ", ")
+				case len(urtsWhy) > 0:
+					keep = "uRTS config slicing kept unit: " + strings.Join(urtsWhy, "; ")
 				}
 			}
 		}
@@ -265,9 +292,12 @@ func Narrow(sel model.Selection, changes []Change, p Params) model.Selection {
 			out.Tests = append(out.Tests, t)
 			continue
 		}
-		out.Narrowed = append(out.Narrowed, model.NarrowedTest{Unit: t.Unit, Recorded: rec.Recorded, Commit: rec.Commit,
-			Reason: fmt.Sprintf("record by %s: none of the %d changed files is among its %d recorded dependencies", rec.Collector,
-				len(sel.Changed), len(rec.Deps))})
+		reason := fmt.Sprintf("record by %s: none of the %d changed files is among its %d recorded dependencies", rec.Collector,
+			len(sel.Changed), len(rec.Deps))
+		if len(p.ConfigDiffs) > 0 {
+			reason = fmt.Sprintf("record by %s (uRTS): tracked parameter keys do not intersect changed declarative config keys", rec.Collector)
+		}
+		out.Narrowed = append(out.Narrowed, model.NarrowedTest{Unit: t.Unit, Recorded: rec.Recorded, Commit: rec.Commit, Reason: reason})
 	}
 	if len(out.Tests) == 0 && out.Scope != model.TierFull {
 		out.Scope = model.TierNone // every unit was removed: nothing is affected (an empty non-none scope means "run everything")
