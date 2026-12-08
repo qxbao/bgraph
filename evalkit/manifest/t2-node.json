@@ -1,7 +1,7 @@
 {
  "version": 1,
  "ts": "tools/node_modules/typescript",
- "notes": "Root directory (t2 dir) defaults to $BGRAPH_EVAL_DIR/t2. Checkout = `git clone --depth 1` then `git fetch --depth 1 origin <R>` + checkout R (see repos[].install). typescript@5.5.4 is installed in <t2>/tools only to generate mutants.",
+ "notes": "Root directory (t2 dir) defaults to $BGRAPH_EVAL_DIR/t2. Checkout = `git clone --depth 1` then `git fetch --depth 1 origin <R>` + checkout R (see repos[].install). typescript@5.5.4 is installed in <t2>/tools only to generate mutants. CI (verify-eval, ecosystem node): every repo's toolchain gives the Node version, the pnpm version installed into <t2>/tools when the repo needs it, and the install command run in the checkout.",
  "repos": [
   {
    "name": "colinhacks/zod",
@@ -17,7 +17,12 @@
    "include": ["^packages/zod/src/.*\\.ts$"],
    "exclude": ["/tests?/", "\\.test\\.ts$", "\\.d\\.ts$", "/locales/", "/benchmarks/"],
    "mutants": 24,
-   "seed": "t2-v1"
+   "seed": "t2-v1",
+   "toolchain": {
+    "node": "22",
+    "install": "pnpm install --frozen-lockfile --ignore-scripts --config.pm-on-fail=ignore",
+    "pnpm": "12.6.0"
+   }
   },
   {
    "name": "honojs/hono",
@@ -33,7 +38,12 @@
    "include": ["^src/.*\\.tsx?$"],
    "exclude": ["\\.test\\.tsx?$", "\\.d\\.ts$", "/test-utils/", "/sandbox/", "/types\\.ts$"],
    "mutants": 24,
-   "seed": "t2-v1"
+   "seed": "t2-v1",
+   "toolchain": {
+    "node": "22",
+    "install": "pnpm install --frozen-lockfile --ignore-scripts",
+    "pnpm": "12.6.0"
+   }
   },
   {
    "name": "iamkun/dayjs",
@@ -50,7 +60,31 @@
    "include": ["^src/.*\\.js$"],
    "exclude": ["^src/locale/"],
    "mutants": 24,
-   "seed": "t2-v1"
+   "seed": "t2-v1",
+   "toolchain": {
+    "node": "22",
+    "install": "npm ci --ignore-scripts"
+   }
+  },
+  {
+   "name": "toss/es-toolkit",
+   "dir": "es-toolkit",
+   "remote": "https://github.com/toss/es-toolkit.git",
+   "r": "4840338762ed6b23220b72315243822ddb8bb01e",
+   "runner": "vitest",
+   "bin": "node_modules/vitest/vitest.mjs",
+   "args": ["run", "--coverage.enabled=false"],
+   "native_args": ["list", "--changed", "--filesOnly", "--coverage.enabled=false"],
+   "install": "node .yarn/releases/yarn-4.12.0.cjs install --immutable --mode=skip-build with YARN_NODE_LINKER=node-modules (the repo uses Plug'n'Play; the oracle runs node_modules/vitest)",
+   "covers": "vitest run of every src/**/*.spec.ts (benchmarks and tests/types excluded by vitest.config.mts), no coverage. The package declares \"sideEffects\": false and most specs import named bindings through the src/index.ts and src/compat/index.ts barrels: the repository exercising barrel narrowing (internal/eco/node/barrels.go).",
+   "include": ["^src/.*\\.ts$"],
+   "exclude": ["\\.spec\\.ts$", "\\.d\\.ts$"],
+   "mutants": 40,
+   "seed": "t2-v1",
+   "toolchain": {
+    "node": "22",
+    "install": "YARN_NODE_LINKER=node-modules node .yarn/releases/yarn-4.12.0.cjs install --immutable --mode=skip-build"
+   }
   }
  ]
 }

@@ -4,7 +4,7 @@
 //	bgraph-eval t1       --tasks tasks.jsonl --manifest evalkit/manifest/node.json --work DIR --out DIR [--jobs 4] [--max-per-repo 40]
 //	bgraph-eval quick    --tasks tasks.jsonl --work DIR --out DIR [--t2-dir DIR (check T2 against the cached oracle if present)] [--manifest ...] [--regressions evalkit/manifest/node-regressions.txt] [--per-repo 4] [--commits 20] [--checkout] [--serial]
 //	bgraph-eval baseline prep|score --tasks tasks.jsonl --work DIR --out DIR [--tools codegraph,graphify,gitnexus]   (0b control)
-//	bgraph-eval t2       [--run-tests] [--ecosystem node|rust|python|ruby|swift|dart|elixir|zig|scala] [--budget 90m] [--shard K/N] [--dir DIR (default $BGRAPH_EVAL_DIR/t2)] [--manifest evalkit/manifest/t2.json] [--repos zod,hono,dayjs] [--out DIR]
+//	bgraph-eval t2       [--run-tests] [--ecosystem node|rust|python|ruby|swift|dart|elixir|zig|scala] [--budget 90m] [--shard K/N] [--dir DIR (default $BGRAPH_EVAL_DIR/t2)] [--manifest evalkit/manifest/t2-node.json] [--repos zod,hono,dayjs] [--out DIR]
 //	bgraph-eval rust-locate --tasks tasks-rust.jsonl --work DIR [--out locate.json] [--examples 3]   (locate Rust FAIL_TO_PASS tests in the P trees)
 //	bgraph-eval jvm-locate|dotnet-locate|go-locate|php-locate|swift-locate --tasks tasks-<eco>.jsonl --work DIR [--out locate.json] [--examples 3]   (locate FAIL_TO_PASS tests in the P trees)
 //	bgraph-eval jvm-gib|jvm-provider --tasks tasks-jvm.jsonl --work DIR --out DIR   (JVM: superset check against gitflow-incremental-builder; Maven reactor and Gradle projects against bgraph units)
@@ -348,7 +348,7 @@ func cmdQuick(ctx context.Context, args []string) (int, error) {
 	checkout := fs.Bool("checkout", false, "build P/C via git worktree (legacy path)")
 	serial := fs.Bool("serial", false, "run T1 then replay sequentially (default: parallel)")
 	t2Dir := fs.String("t2-dir", "", "T2 root directory (default: <work>/../t2); T2 is re-checked only if oracle.jsonl exists there")
-	t2Man := fs.String("t2-manifest", "evalkit/manifest/t2.json", "manifest repo T2")
+	t2Man := fs.String("t2-manifest", "evalkit/manifest/t2-node.json", "manifest repo T2")
 	fs.Parse(args)
 	if *tasksPath == "" || *work == "" || *out == "" {
 		return 2, fmt.Errorf("--tasks, --work, --out are required")
@@ -638,7 +638,7 @@ func cmdBaseline(ctx context.Context, args []string) error {
 func cmdT2(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("t2", flag.ExitOnError)
 	dir := fs.String("dir", filepath.Join(evalkit.EvalDir(), "t2"), "T2 root directory (checkout, tools, state, oracle.jsonl; default <$BGRAPH_EVAL_DIR>/t2)")
-	manPath := fs.String("manifest", "evalkit/manifest/t2.json", "manifest repo T2")
+	manPath := fs.String("manifest", "evalkit/manifest/t2-node.json", "manifest repo T2")
 	out := fs.String("out", "", "report directory (default <dir>/out)")
 	repos := fs.String("repos", "", "only these repos (name or directory, comma-separated)")
 	run := fs.Bool("run-tests", false, "run tests to build/refresh the oracle (slow); default re-checks bgraph on the cached oracle")

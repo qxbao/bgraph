@@ -691,7 +691,9 @@ func (r T2Repo) BuildOracle(ctx context.Context, cfg *T2Config, store *OracleSto
 		b, _ := json.MarshalIndent(map[string]any{"r": r.R, "seed": r.Seed, "count": r.Mutants, "mutants": muts}, "", " ")
 		os.WriteFile(mp, b, 0o644)
 	}
-	cfg.logf("%s: %d mutants", r.Name, len(muts))
+	all := len(muts)
+	muts = cfg.shardMutants(muts)
+	cfg.logf("%s: %d mutants generated, %d in this shard", r.Name, all, len(muts))
 	var med []int64
 	med = append(med, bl.RunMs...)
 	timeout := time.Duration(medianInt64(med))*4*time.Millisecond + 2*time.Minute

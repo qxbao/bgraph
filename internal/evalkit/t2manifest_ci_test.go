@@ -53,6 +53,8 @@ func TestVerifyEvalDefaultEcosystems(t *testing.T) {
 			want = strings.TrimSuffix(eco, "-dyn")
 		case eco == "scala":
 			want = "jvm"
+		case eco == "node":
+			want = "" // a Node repo leaves eco empty
 		}
 		dirs := map[string]bool{}
 		for _, r := range man.Repos {
@@ -61,6 +63,9 @@ func TestVerifyEvalDefaultEcosystems(t *testing.T) {
 			}
 			if eco == "scala" && (r.Jdk == "" || (r.Runner != "sbt" && r.Runner != "mill")) {
 				t.Errorf("%s: %s needs jdk and runner sbt|mill for the toolchain steps", eco, r.Name)
+			}
+			if eco == "node" && (r.Toolchain["node"] == "" || r.Toolchain["install"] == "") {
+				t.Errorf("%s: %s needs toolchain.node and toolchain.install for the Node steps", eco, r.Name)
 			}
 			dirs[r.Dir] = true
 		}
