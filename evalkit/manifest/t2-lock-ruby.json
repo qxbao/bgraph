@@ -1,0 +1,26 @@
+{
+ "version": 1,
+ "notes": "Lockfile replay, static only (docs/evaluation.md, \"Lockfile replay\"): no oracle for this ecosystem yet. Every replayed lockfile commit records its selection and widenings; one selecting nothing is listed for review, and on the verify branch the changed lockfile is parsed and checked for packages no project reaches.",
+ "repos": [
+  {
+   "name": "rails/rails",
+   "dir": "rails",
+   "eco": "ruby",
+   "remote": "https://github.com/rails/rails.git",
+   "r": "a3c233272eaf741d477888b087f30a861b1e8b91",
+   "covers": "Gemfile.lock of the framework's monorepo: the root gemspec PATH block lists every component gem.",
+   "lockfiles": ["Gemfile.lock"],
+   "commits": 60
+  },
+  {
+   "name": "mastodon/mastodon",
+   "dir": "mastodon",
+   "eco": "ruby",
+   "remote": "https://github.com/mastodon/mastodon.git",
+   "r": "25c64f9019aede1496190876888687068b530624",
+   "covers": "Gemfile.lock of a Rails application (one project), frequent dependency bumps.",
+   "lockfiles": ["Gemfile.lock"],
+   "commits": 60
+  }
+ ]
+}
