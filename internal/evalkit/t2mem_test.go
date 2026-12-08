@@ -51,3 +51,19 @@ func TestTailBufferKeepsTheEnd(t *testing.T) {
 		t.Errorf("tail after a long write = %q", got)
 	}
 }
+
+func TestCapBufferKeepsTheHeadAndSignalsOnce(t *testing.T) {
+	calls := 0
+	b := &capBuffer{max: 8, over: func() { calls++ }}
+	for _, w := range []string{"abc", "defgh", "ij", "kl"} {
+		if n, err := b.Write([]byte(w)); n != len(w) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v", w, n, err)
+		}
+	}
+	if got := b.String(); got != "abcdefgh" {
+		t.Errorf("kept %q, want abcdefgh", got)
+	}
+	if calls != 1 {
+		t.Errorf("over called %d times, want 1", calls)
+	}
+}

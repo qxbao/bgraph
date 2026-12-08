@@ -103,6 +103,9 @@ commit_base() {
 apply() {
 	git -C "$REPO" checkout -q -- .
 	git -C "$REPO" clean -fdq
+	# Build tools that judge staleness by mtime in whole seconds (mix 1.15 in the Elixir job) would miss an edit made in the second of
+	# the previous run's compile and run the stale build: write the scenario's files in a later second.
+	sleep 1
 	txtar_extract "$SAMPLE" "$1" "$REPO"
 	echo "changed files for $1:"
 	git -C "$REPO" status --porcelain
