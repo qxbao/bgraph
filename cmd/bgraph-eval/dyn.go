@@ -36,7 +36,7 @@ func splitList(s string) []string {
 }
 
 // cmdT2Dyn runs the hybrid pass against the cached Python and Node T2 oracles (or, with --prepare, writes the widening-targeted
-// Python mutants). Node sets: --set <eval dir>/t2=evalkit/manifest/t2.json (hono, dayjs) and
+// Python mutants). Node sets: --set <eval dir>/t2=evalkit/manifest/t2-node.json (hono, dayjs) and
 // --set <eval dir>/t2/node-dyn=evalkit/manifest/t2-node-dyn.json (express); <eval dir> is $BGRAPH_EVAL_DIR (evalkit.EvalDir).
 func cmdT2Dyn(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("t2dyn", flag.ExitOnError)
