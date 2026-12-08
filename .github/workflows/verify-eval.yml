@@ -276,7 +276,7 @@ jobs:
           NAME: ${{ matrix.name }}
           SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail  # shell: bash runs with -e; the exit codes are read below
           T2_DIR=$RUNNER_TEMP/t2
           bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
           chmod +x "$bin"
@@ -300,7 +300,7 @@ jobs:
           BASE: ${{ matrix.base }}
           NAME: ${{ matrix.name }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail  # shell: bash runs with -e; the exit codes are read below
           T2_DIR=$RUNNER_TEMP/t2
           bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
           man="evalkit/manifest/t2-$ECO.json"
@@ -373,7 +373,7 @@ jobs:
           path: ${{ runner.temp }}/dyn
       - name: Merge and judge
         run: |
-          set -uo pipefail
+          set +e -uo pipefail  # shell: bash runs with -e; the exit codes are read below
           bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
           chmod +x "$bin"
           fail=0
