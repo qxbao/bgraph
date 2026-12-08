@@ -106,7 +106,12 @@ func TestLineCovRoundTripAndMalformed(t *testing.T) {
 }
 
 func TestRecordOfAndAuditElixirSource(t *testing.T) {
-	root := t.TempDir()
+	// RepoRel resolves symlinks of the root but cannot for these files (they exist only in the map tree): start from the
+	// resolved temp dir (macOS /var -> /private/var, Windows 8.3 short names).
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	wt := tree.NewMapTree(map[string]string{
 		"lib/math.ex":        "defmodule Math do\n  def add(a, b), do: a + b\n  def mul(a, b), do: a * b\nend\n",
 		"lib/helper.ex":      "defmodule Helper do\n  def ok, do: :ok\nend\n",

@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -113,7 +114,12 @@ func TestHistoryGitTreeSHAFlakeAndMedianDurations(t *testing.T) {
 	}
 
 	// Corrupt history SQLite self-heals on next RecordObservations call.
-	corruptDir := filepath.Join(t.TempDir(), "dir#with?chars")
+	// '#' and '?' would end the SQLite URI's path if left unescaped; Windows file names cannot contain '?'.
+	special := "dir#with?chars"
+	if runtime.GOOS == "windows" {
+		special = "dir#with%chars"
+	}
+	corruptDir := filepath.Join(t.TempDir(), special)
 	if err := os.MkdirAll(corruptDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
