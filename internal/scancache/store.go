@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -72,13 +73,14 @@ const dbName = "scan.sqlite"
 // WAL lets multiple processes read while one writes; synchronous=NORMAL is safe with WAL (at most the last transaction is lost on
 // power loss, acceptable for a cache); busy_timeout waits for the lock instead of failing immediately; cache_size 64 MB per the 0a measurements (faster
 // on insert); temp_store=MEMORY avoids temp-file disk I/O; journal_size_limit caps WAL growth at 64 MB; _txlock=immediate takes the write lock up front,
-// avoiding SQLITE_BUSY_SNAPSHOT.
+// avoiding SQLITE_BUSY_SNAPSHOT. busy_timeout comes first: the pragmas run in order, and switching a fresh file to WAL takes a
+// lock that another process opening the same cache may hold.
 func dsn(file string) string {
 	q := url.Values{}
 	for _, p := range []string{
+		"busy_timeout(5000)",
 		"journal_mode(WAL)",
 		"synchronous(NORMAL)",
-		"busy_timeout(5000)",
 		"cache_size(-65536)",
 		"temp_store(MEMORY)",
 		"journal_size_limit(67108864)",
@@ -165,7 +167,20 @@ func initColdDB(file string, links []linkRow, replace bool) (placed bool, err er
 				return err
 			}
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		// Place the file already in WAL mode (persisted in its header). Otherwise every process opening it converts it from
+		// rollback mode, which needs an exclusive lock: two such connections holding shared locks deadlock, and SQLite returns
+		// SQLITE_BUSY to one at once, without waiting for busy_timeout.
+		var mode string
+		if err := db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&mode); err != nil {
+			return err
+		}
+		if !strings.EqualFold(mode, "wal") {
+			return fmt.Errorf("scancache: cold database stayed in journal mode %q", mode)
+		}
+		return nil
 	}()
 	closeErr := db.Close()
 	if initErr != nil {
