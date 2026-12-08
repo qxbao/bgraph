@@ -9,7 +9,7 @@
    "r": "4840338762ed6b23220b72315243822ddb8bb01e",
    "runner": "vitest",
    "bin": "node_modules/vitest/vitest.mjs",
-   "args": ["run", "--coverage.enabled=false"],
+   "args": ["run", "--coverage.enabled=false", "--exclude", "**/node_modules/**"],
    "covers": "yarn 4 (yarn.lock __metadata 8+), one project. The release named by .yarnrc.yml's yarnPath installs with the node-modules linker (the repo uses Plug'n'Play; the oracle runs node_modules/vitest).",
    "lockfiles": ["yarn.lock"],
    "commits": 24,

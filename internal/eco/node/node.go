@@ -401,6 +401,7 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 			}
 		}
 	}
+	dropConfigBundlerLoads(a)
 	if len(declSources) > 0 {
 		// [[config]] sources: their unresolved imports are what the declaration describes (their dynamic, glob and URL
 		// lookups were already skipped in addImport). Their static imports stay, and they stay graph nodes, so editing them
@@ -458,7 +459,7 @@ func (e *Eco) addImport(a *eco.Analysis, r *resolve.Resolver, t tree.Tree, from,
 			// A bundler's API loads the code it is given: an entry or a stdin import computed at run time (a bundle-size or
 			// tree-shaking test), which no import edge shows. The file then depends on every file of the repository; a file no test
 			// reaches (a build script) selects nothing. Runner configs import the bundler to configure it, not to load code.
-			unres(model.UnresolvedDynamic, "", pkg+" bundles code chosen at run time")
+			unres(model.UnresolvedDynamic, "", pkg+bundlerDetail)
 		}
 	}
 	switch {
@@ -862,6 +863,43 @@ func declaredRunners(pkgs map[string]*pkgInfo, configs map[string]testConfig, di
 }
 
 // isBareSpec: a package name (may carry a subpath), not relative/absolute/#/URL.
+// bundlerDetail ends the Detail of the Unresolved a bundler import reports.
+const bundlerDetail = " bundles code chosen at run time"
+
+// dropConfigBundlerLoads drops the bundler Unresolveds of runner configs' own modules (the files a config reaches through
+// imports, such as a build plugin importing rolldown): they configure the build, and every test depends on the config, so
+// seeding them would select every test on any change. A test reaching such a file through its own import keeps nothing extra,
+// like a test importing the config itself.
+func dropConfigBundlerLoads(a *eco.Analysis) {
+	if !slices.ContainsFunc(a.Unresolved, func(u model.Unresolved) bool { return strings.HasSuffix(u.Detail, bundlerDetail) }) {
+		return
+	}
+	out := map[string][]string{}
+	var queue []string
+	for _, e := range a.Edges {
+		if e.Kind == model.EdgePattern {
+			continue
+		}
+		out[e.From] = append(out[e.From], e.To)
+		if configKind(e.From) != "" {
+			queue = append(queue, e.From)
+		}
+	}
+	reached := map[string]bool{}
+	for len(queue) > 0 {
+		f := queue[0]
+		queue = queue[1:]
+		if reached[f] {
+			continue
+		}
+		reached[f] = true
+		queue = append(queue, out[f]...)
+	}
+	a.Unresolved = slices.DeleteFunc(a.Unresolved, func(u model.Unresolved) bool {
+		return reached[u.File] && strings.HasSuffix(u.Detail, bundlerDetail)
+	})
+}
+
 // bundlers are the packages whose API resolves and loads code from paths or sources computed at run time.
 var bundlers = map[string]bool{
 	"esbuild": true, "esbuild-wasm": true, "rollup": true, "@rollup/wasm-node": true, "rolldown": true, "vite": true,
