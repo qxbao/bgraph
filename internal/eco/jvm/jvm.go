@@ -249,7 +249,7 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 		return a, nil
 	}
 	b := newBuilder(t, a)
-	b.lits = func(p string) []string { return e.pathLiterals(t, p) }
+	b.lits = func(p string) []string { return e.pathLiterals(t, sc, p) }
 	var units []*unit
 	if hasMaven {
 		m := e.mavenModel(t)
@@ -284,7 +284,7 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 		a.Tests = append(a.Tests, model.TestUnit{Eco: Name, ID: u.id, Project: u.dir, Files: []string{u.node}, Runner: u.kind,
 			Whole: u.whole, Package: u.pkg, Config: u.config, TestModules: u.testMods})
 	}
-	e.prefetchLiterals(t, units)
+	e.prefetchLiterals(ctx, t, sc, units)
 	owners, nearOf := b.own(units)
 	if err := b.wireScannedSources(ctx, sc, units, owners, nearOf); err != nil {
 		return nil, err
@@ -420,6 +420,15 @@ func (b *builder) own(units []*unit) (map[string][]*unit, map[string]func(string
 			// In sbt, <buildRoot>/project/** is the meta-build (claimed by ClassifyChange, with project/target skipped).
 			if kind == RunnerSbt && b.sbtRoots[ud] && strings.HasPrefix(rel, "project/") {
 				continue
+			}
+			// Gradle version catalog files outside src/buildSrc/build-logic are classified structurally by ClassifyChange
+			// (avoiding blind EdgeImplicit edges from every subproject to gradle/libs.versions.toml).
+			if kind == RunnerGradle && !strings.HasPrefix(rel, "src/") && !strings.HasPrefix(rel, "buildSrc/") && !strings.HasPrefix(rel, "build-logic/") {
+				bname := path.Base(rel)
+				if strings.HasSuffix(bname, ".versions.toml") || (path.Dir(rel) == "gradle" && strings.HasSuffix(bname, ".toml")) {
+					b.a.Roles[f] = model.RoleManifest
+					continue
+				}
 			}
 			base := path.Base(f)
 			role := fileRole(byDir[ud], rel)

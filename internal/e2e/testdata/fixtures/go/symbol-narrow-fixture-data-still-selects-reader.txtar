@@ -1,0 +1,59 @@
+Even when an unexported leaf edit narrows away Go import dependents, an EdgeFixtureData edge targeting the modified .go file still selects its reader test.
+-- base/go.mod --
+module example.com/m
+
+go 1.25
+-- base/pkg/util/util.go --
+package util
+
+func helper() int {
+	return 1
+}
+
+func HelperB() int {
+	return 20
+}
+-- base/pkg/util/util_test.go --
+package util
+
+import "testing"
+
+func TestUtil(t *testing.T) {}
+-- base/pkg/b/b.go --
+package b
+
+import "example.com/m/pkg/util"
+
+func UseB() int { return util.HelperB() }
+-- base/pkg/b/b_test.go --
+package b
+
+import "testing"
+
+func TestB(t *testing.T) {}
+-- base/pkg/reader/reader_test.go --
+package reader
+
+import (
+	"os"
+	"testing"
+)
+
+func TestReadsSource(t *testing.T) {
+	_, _ = os.ReadFile("../util/util.go")
+}
+-- head/pkg/util/util.go --
+package util
+
+func helper() int {
+	return 2
+}
+
+func HelperB() int {
+	return 20
+}
+-- want --
+precise go:pkg/util
+precise go:pkg/reader
+noselect go:pkg/b
+scope graph

@@ -290,12 +290,29 @@ func configMentions(t tree.Tree, roles map[string]model.Role, dir string) func(s
 				if json.Unmarshal(b, &m) == nil {
 					var sb strings.Builder
 					for k, v := range m {
-						if !pkgJSONDepKeys[k] {
-							sb.WriteString(k)
-							sb.WriteByte(' ')
-							sb.Write(v)
-							sb.WriteByte('\n')
+						if pkgJSONDepKeys[k] {
+							continue
 						}
+						if k == "pnpm" {
+							var pm map[string]json.RawMessage
+							if json.Unmarshal(v, &pm) == nil {
+								for pk, pv := range pm {
+									switch pk {
+									case "onlyBuiltDependencies", "ignoredBuiltDependencies", "allowBuilds", "overrides", "patchedDependencies":
+										continue
+									}
+									sb.WriteString(pk)
+									sb.WriteByte(' ')
+									sb.Write(pv)
+									sb.WriteByte('\n')
+								}
+								continue
+							}
+						}
+						sb.WriteString(k)
+						sb.WriteByte(' ')
+						sb.Write(v)
+						sb.WriteByte('\n')
 					}
 					text = sb.String()
 				}

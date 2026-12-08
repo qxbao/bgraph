@@ -22,6 +22,7 @@ import (
 	"github.com/qxbao/bgraph/internal/explain"
 	"github.com/qxbao/bgraph/internal/model"
 	"github.com/qxbao/bgraph/internal/rules"
+	"github.com/qxbao/bgraph/internal/runner"
 )
 
 // version is set at release time (-ldflags "-X main.version=..."); see buildVersion for other builds.
@@ -45,23 +46,27 @@ func main() {
 const usage = `bgraph - select affected tests from the file-level import graph (fail-closed)
 
 Usage:
-  bgraph affected   [--root DIR] [--state-dir DIR] [--base REF] [--head REF] [--json] [--failed ID,...] [--dynamic[=false]] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--trust-native-env]
-  bgraph explain    [--root DIR] [--state-dir DIR] [--base REF] [--head REF] [--failed ID,...] [--json] [--dynamic[=false]] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--trust-native-env] <test|file>
+  bgraph affected   [--root DIR] [--state-dir DIR] [--base REF] [--head REF] [--order alpha|fail-fast] [--json] [--failed ID,...] [--skip-noop] [--dynamic[=false]] [--reuse-passed] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env]
+  bgraph explain    [--root DIR] [--state-dir DIR] [--base REF] [--head REF] [--failed ID,...] [--json] [--skip-noop] [--dynamic[=false]] [--reuse-passed] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env] <test|file>
   bgraph unresolved [--root DIR] [--state-dir DIR] [--rev REF] [--class unknown|dynamic|ambiguous|uncertain_scan] [--json]
-  bgraph command    [--root DIR] [--state-dir DIR] [--base REF] [--head REF] [--failed ID,...] [--full-threshold RATIO] [--list-dir DIR] [--build-dir DIR] [--build-config NAME] [--no-runner-args] [--json] [--dynamic[=false]] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--trust-native-env]
+  bgraph command    [--root DIR] [--state-dir DIR] [--base REF] [--head REF] [--order alpha|fail-fast] [--failed ID,...] [--full-threshold RATIO] [--list-dir DIR] [--build-dir DIR] [--build-config NAME] [--rust-runner auto|cargo|nextest] [--no-runner-args] [--strip-coverage[=false]] [--shard I/N | --matrix-json [--max-shards K] [--min-units-per-shard M]] [--json] [--skip-noop] [--dynamic[=false]] [--reuse-passed] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env]
+  bgraph impact     [--root DIR] [--state-dir DIR] [--rev REF] [--status M|A|D] [--order alpha|fail-fast] [--json] [--dynamic[=false]] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env] <file> [<file> ...]
   bgraph dependents [--root DIR] [--state-dir DIR] [--rev REF] [--json] <file> [<file> ...]
   bgraph index      [--root DIR] [--state-dir DIR] [--rev REF] [--json]
-  bgraph mcp        [--root DIR] [--state-dir DIR] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--trust-native-env]  (MCP server on stdio)
-  bgraph agent install   [--root DIR] [--target auto|claude|agents|claude,agents] [--skill] [--hook] [--mcp] [--json]
+  bgraph mcp        [--root DIR] [--state-dir DIR] [--remote[=ADDR]] [--local-fallback] [--text-only] [--ops-log FILE] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env]  (MCP server on stdio)
+  bgraph serve      [--root DIR] [--state-dir DIR] [--addr ADDR] [--idle D] [--status|--stop] [--json] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env]
+  bgraph agent install   [--root DIR] [--target auto|claude|agents|claude,agents] [--skill] [--hook] [--mcp[=auto|all|claude,cursor,vscode,codex]] [--mcp-target auto|all|claude,cursor,vscode,codex] [--json]
   bgraph agent uninstall [--root DIR] [--json]
   bgraph agent hook      (PostToolUse hook of Claude Code and Codex, reads stdin)
-  bgraph audit      --results FILE [--results FILE ...] [--format auto|junit|trx|jest-json|playwright-json|go-json] [--root DIR] [--state-dir DIR] [--base REF] [--head REF] [--failed ID,...] [--json] [--log FILE] [--strict] [--dynamic[=false]] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--trust-native-env]
-  bgraph audit      --summary --log FILE [--json]
-  bgraph record     [--root DIR] [--state-dir DIR] [--eco python|node|jvm|dotnet|ruby|php|go|rust|dart] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--trust-native-env] [--units GLOB] [--jobs N] [--timeout D] [--allow-dirty] [--resume] [--out FILE] [--build-args ARGS] [--keep-logs] [--quiet] [--json]
+  bgraph audit      --results FILE [--results FILE ...] [--format auto|junit|trx|jest-json|playwright-json|go-json] [--root DIR] [--state-dir DIR] [--base REF] [--head REF] [--failed ID,...] [--json] [--log FILE] [--strict] [--record-results] [--skip-noop] [--dynamic[=false]] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env]
+  bgraph audit      --summary --log FILE [--json | --markdown] [--gate SPEC]
+  bgraph record     [--root DIR] [--state-dir DIR] [--eco python|node|jvm|dotnet|ruby|php|go|rust|dart|elixir] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env] [--units GLOB] [--shard I/N] [--jobs N] [--timeout D] [--allow-dirty] [--resume] [--out FILE] [--build-args ARGS] [--keep-logs] [--quiet] [--json]
   bgraph dynamic import [--root DIR] [--state-dir DIR] FILE
-  bgraph dynamic status [--root DIR] [--state-dir DIR] [--eco python|node|jvm|dotnet|ruby|php|go|rust|dart] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--trust-native-env] [--json]
+  bgraph dynamic merge  -o OUT [--json] FILE [FILE ...]
+  bgraph dynamic status [--root DIR] [--state-dir DIR] [--eco python|node|jvm|dotnet|ruby|php|go|rust|dart|elixir] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env] [--json]
   bgraph update     [--check] [--version VERSION] [--force]
-  bgraph doctor     [--root DIR] [--state-dir DIR] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--trust-native-env] [--json]
+  bgraph doctor     [--root DIR] [--state-dir DIR] [--python EXE] [--node EXE] [--ruby EXE] [--php EXE] [--go EXE] [--cargo EXE] [--dart EXE] [--flutter EXE] [--elixir EXE] [--trust-native-env] [--json]
+  bgraph init       [--root DIR] [--state-dir DIR] [--write] [--force] [--agent] [--json]
   bgraph version | --version | help
 `
 
@@ -81,6 +86,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "mcp":
 		return runMCP(rest, stderr)
+	case "serve":
+		return runServe(rest, stdout, stderr)
 	case "audit":
 		return runAudit(rest, stdout, stderr)
 	case "record":
@@ -93,6 +100,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runUpdate(rest, stdout, stderr)
 	case "doctor":
 		return runDoctor(rest, stdout, stderr)
+	case "impact":
+		return runImpact(rest, stdout, stderr)
+	case "init":
+		return runInit(rest, stdout, stderr)
 	case "affected", "explain", "unresolved", "command", "dependents", "index":
 	default:
 		fmt.Fprintf(stderr, "invalid command: %q\n\n%s", cmd, usage)
@@ -103,14 +114,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	root := fs.String("root", ".", "directory inside the repo")
 	stateDir := fs.String("state-dir", "", "durable state and cache directory (overrides $BGRAPH_CACHE_DIR and user cache dir)")
-	var base, head, rev, failed, class, listDir, buildDir, buildConfig, python, nodeExe, rubyExe, phpExe, goExe, cargoExe, dartExe, flutterExe string
+	var base, head, rev, failed, class, order, listDir, buildDir, buildConfig, rustRunner, shardSpec, python, nodeExe, rubyExe, phpExe, goExe, cargoExe, dartExe, flutterExe, elixirExe string
 	var fullThreshold float64
-	var asJSON, noRunnerArgs bool
+	var asJSON, noRunnerArgs, matrixJSON, reusePassed bool
+	var maxShards, minUnitsPerShard int
+	var stripCov triBoolFlag
 	var dyn dynamicFlag
-	var trust bool
+	var trust, skipNoop bool
 	switch cmd {
 	case "affected", "explain", "command":
 		dyn.register(fs)
+		fs.BoolVar(&skipNoop, "skip-noop", false, "skip provably comment/formatting-only edits (as bgraph.toml [precision] semantic_noop = true)")
+		fs.BoolVar(&reusePassed, "reuse-passed", false, "elide precise units with verified passing TASTING verifying-trace cache hits (opt-in, fail-closed)")
 		fs.StringVar(&python, "python", "", "interpreter of the dynamic layer (overrides bgraph.toml [dynamic_layer] python)")
 		fs.StringVar(&nodeExe, "node", "", "node executable of the dynamic layer (overrides bgraph.toml [dynamic_layer] node)")
 		fs.StringVar(&rubyExe, "ruby", "", "ruby executable of the dynamic layer (overrides bgraph.toml [dynamic_layer] ruby)")
@@ -119,6 +134,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&cargoExe, "cargo", "", "cargo command of the dynamic layer (overrides bgraph.toml [dynamic_layer] cargo)")
 		fs.StringVar(&dartExe, "dart", "", "dart executable of the dynamic layer (overrides bgraph.toml [dynamic_layer] dart)")
 		fs.StringVar(&flutterExe, "flutter", "", "flutter executable of the dynamic layer (overrides bgraph.toml [dynamic_layer] flutter)")
+		fs.StringVar(&elixirExe, "elixir", "", "elixir executable of the dynamic layer (overrides bgraph.toml [dynamic_layer] elixir)")
 		fs.BoolVar(&trust, "trust-native-env", false, "as bgraph.toml [dynamic_layer] trust_native_env = true")
 	}
 	switch cmd {
@@ -126,6 +142,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&base, "base", "", "base ref (default: merge-base with origin/HEAD, origin/main, main, master)")
 		fs.StringVar(&head, "head", "", "target commit (default: working tree)")
 		fs.StringVar(&failed, "failed", "", "ids of test units that failed in the previous run, comma-separated")
+		fs.StringVar(&order, "order", "", "test ordering mode: alpha or fail-fast (default: bgraph.toml [options] order or alpha)")
 		fs.BoolVar(&asJSON, "json", false, "in JSON")
 	case "explain":
 		fs.StringVar(&base, "base", "", "base ref (default: merge-base with origin/HEAD, origin/main, main, master)")
@@ -146,11 +163,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&base, "base", "", "base ref (default: merge-base with origin/HEAD, origin/main, main, master)")
 		fs.StringVar(&head, "head", "", "target commit (default: working tree)")
 		fs.StringVar(&failed, "failed", "", "ids of test units that failed in the previous run, comma-separated")
+		fs.StringVar(&order, "order", "", "test ordering mode: alpha or fail-fast (default: bgraph.toml [options] order or alpha)")
 		fs.Float64Var(&fullThreshold, "full-threshold", 0, "selected/total unit ratio (0..1) above which the plan falls back to the full suite (0 = off)")
 		fs.StringVar(&listDir, "list-dir", "", "directory to write the list file to")
 		fs.StringVar(&buildDir, "build-dir", "", "configured CTest or Meson build directory (default: build relative to each project)")
 		fs.StringVar(&buildConfig, "build-config", "", "CMake build configuration for multi-config generators")
+		fs.StringVar(&rustRunner, "rust-runner", "", "Rust test runner: auto, cargo or nextest (overrides bgraph.toml [options] rust_runner)")
 		fs.BoolVar(&noRunnerArgs, "no-runner-args", false, "do not apply [runner_args] and [runner_env] from bgraph.toml")
+		stripCov.register(fs, "strip-coverage", "disable repo-wide coverage gates (--no-cov, --coverage=false) on narrowed non-full plans; =false overrides bgraph.toml")
+		fs.StringVar(&shardSpec, "shard", "", "1-indexed CI shard I/N (e.g. 1/4), partitioned via timing-aware LPT")
+		fs.BoolVar(&matrixJSON, "matrix-json", false, "output dynamic CI shard matrix JSON (collapsing empty shards)")
+		fs.IntVar(&maxShards, "max-shards", runner.DefaultMaxShards, "maximum active shards emitted by --matrix-json")
+		fs.IntVar(&minUnitsPerShard, "min-units-per-shard", 1, "minimum selected test units per shard for --matrix-json")
 		fs.BoolVar(&asJSON, "json", false, "in JSON")
 	}
 	if err := fs.Parse(rest); err != nil {
@@ -180,13 +204,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "invalid --class: %q\n", class)
 		return 2
 	}
-	if cmd == "command" && (math.IsNaN(fullThreshold) || fullThreshold < 0 || fullThreshold > 1) {
-		fmt.Fprintf(stderr, "invalid --full-threshold: %v (want 0..1)\n", fullThreshold)
+	if (cmd == "affected" || cmd == "command") && order != "" {
+		if _, ok := rules.NormalizeOrder(order); !ok {
+			fmt.Fprintf(stderr, "invalid --order: %q (want alpha or fail-fast)\n", order)
+			return 2
+		}
+	}
+	var shardIdx, shardTot int
+	if cmd == "command" {
+		if math.IsNaN(fullThreshold) || fullThreshold < 0 || fullThreshold > 1 {
+			fmt.Fprintf(stderr, "invalid --full-threshold: %v (want 0..1)\n", fullThreshold)
+			return 2
+		}
+		var ok bool
+		shardIdx, shardTot, ok = validateCommandShardFlags(shardSpec, matrixJSON, maxShards, minUnitsPerShard, stderr)
+		if !ok {
+			return 2
+		}
+	}
+	if cmd == "command" && rustRunner != "" && !slices.Contains([]string{rules.RustRunnerAuto, rules.RustRunnerCargo, rules.RustRunnerNextest}, rustRunner) {
+		fmt.Fprintf(stderr, "invalid --rust-runner: %q (want auto, cargo or nextest)\n", rustRunner)
 		return 2
 	}
 
 	ctx := context.Background()
-	ix, err := bgraph.Open(ctx, *root, bgraph.Options{StateDir: *stateDir, Python: python, Node: nodeExe, Ruby: rubyExe, PHP: phpExe, Go: goExe, Cargo: cargoExe, Dart: dartExe, Flutter: flutterExe, TrustNativeEnv: trust})
+	ix, err := bgraph.Open(ctx, *root, bgraph.Options{StateDir: *stateDir, OneShot: true, Python: python, Node: nodeExe, Ruby: rubyExe, PHP: phpExe, Go: goExe, Cargo: cargoExe, Dart: dartExe, Flutter: flutterExe, Elixir: elixirExe, TrustNativeEnv: trust})
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
@@ -269,7 +311,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		base = b // empty → Select returns full (no_base)
 	}
-	ch := bgraph.Change{Base: base, Head: head, Worktree: head == "", Dynamic: dyn.mode}
+	ch := bgraph.Change{Base: base, Head: head, Worktree: head == "", Dynamic: dyn.mode, SkipNoop: skipNoop, ReusePassed: reusePassed, Order: order}
 	if failed != "" {
 		ch.PreviouslyFailed = strings.Split(failed, ",")
 	}
@@ -291,28 +333,64 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if asJSON {
 			return printJSON(stdout, stderr, explainJSON{
-				Target:   fs.Arg(0),
-				Scope:    sel.Scope,
-				Base:     sel.Base,
-				Head:     sel.Head,
-				Lines:    lines,
-				Widening: sel.Widening,
-				Warnings: sel.Warnings,
-				Narrowed: sel.Narrowed,
+				Target:       fs.Arg(0),
+				Scope:        sel.Scope,
+				Base:         sel.Base,
+				Head:         sel.Head,
+				Lines:        lines,
+				Widening:     sel.Widening,
+				Warnings:     sel.Warnings,
+				Narrowed:     sel.Narrowed,
+				NoopFiles:    sel.NoopFiles,
+				CachedPassed: sel.CachedPassed,
 			})
 		}
 		for _, l := range lines {
 			fmt.Fprintln(stdout, l)
 		}
 	case "command":
-		plan, err := bgraph.Commands(sel, bgraph.CommandOptions{ListDir: listDir, BuildDir: buildDir, BuildConfig: buildConfig, FullThreshold: fullThreshold, NoRunnerArgs: noRunnerArgs})
+		durations := ix.UnitDurations()
+		if matrixJSON {
+			mat, err := bgraph.Matrix(sel, bgraph.MatrixOptions{
+				MaxShards:        maxShards,
+				MinUnitsPerShard: minUnitsPerShard,
+				FullThreshold:    fullThreshold,
+				NoRunnerArgs:     noRunnerArgs,
+				UnitDurations:    durations,
+			})
+			if err != nil {
+				return fail(err)
+			}
+			return printJSON(stdout, stderr, mat)
+		}
+		plan, err := bgraph.Commands(sel, bgraph.CommandOptions{
+			ListDir:         listDir,
+			BuildDir:        buildDir,
+			BuildConfig:     buildConfig,
+			FullThreshold:   fullThreshold,
+			NoRunnerArgs:    noRunnerArgs,
+			Order:           order,
+			ShardIndex:      shardIdx,
+			ShardTotal:      shardTot,
+			UnitDurations:   durations,
+			StripCoverage:   stripCov.forceOn(),
+			NoStripCoverage: stripCov.forceOff(),
+			RustRunner:      rustRunner,
+			Root:            ix.Root(),
+		})
 		if err != nil {
 			return fail(err)
+		}
+		if len(sel.Notes) > 0 {
+			plan.Notes = append(slices.Clone(sel.Notes), plan.Notes...)
 		}
 		if asJSON {
 			return printJSON(stdout, stderr, plan)
 		}
 		fmt.Fprintf(stdout, "# scope: %s\n", plan.Scope)
+		if plan.Shard != nil {
+			fmt.Fprintf(stdout, "# shard: %d/%d (%d units)\n", plan.Shard.Index, plan.Shard.Total, plan.Shard.Units)
+		}
 		for _, n := range plan.Notes {
 			fmt.Fprintf(stdout, "# %s\n", n)
 		}
@@ -355,14 +433,16 @@ type unresolvedJSON struct {
 }
 
 type explainJSON struct {
-	Target   string               `json:"target"`
-	Scope    model.Tier           `json:"scope"`
-	Base     string               `json:"base,omitempty"`
-	Head     string               `json:"head,omitempty"`
-	Lines    []string             `json:"lines"`
-	Widening []model.Widening     `json:"widening,omitempty"`
-	Warnings []model.Widening     `json:"warnings,omitempty"`
-	Narrowed []model.NarrowedTest `json:"narrowed,omitempty"`
+	Target       string               `json:"target"`
+	Scope        model.Tier           `json:"scope"`
+	Base         string               `json:"base,omitempty"`
+	Head         string               `json:"head,omitempty"`
+	Lines        []string             `json:"lines"`
+	Widening     []model.Widening     `json:"widening,omitempty"`
+	Warnings     []model.Widening     `json:"warnings,omitempty"`
+	Narrowed     []model.NarrowedTest `json:"narrowed,omitempty"`
+	NoopFiles    []string             `json:"noop_files,omitempty"`
+	CachedPassed []model.CachedTest   `json:"cached_passed,omitempty"`
 }
 
 func printDependents(w io.Writer, res bgraph.DependentsResult) {
@@ -396,6 +476,9 @@ func printSelection(w io.Writer, sel model.Selection) {
 		fmt.Fprintf(w, "base: %s\n", sel.Base)
 	}
 	fmt.Fprintf(w, "changed files: %d\n", len(sel.Changed))
+	if len(sel.NoopFiles) > 0 {
+		fmt.Fprintf(w, "semantic no-op files skipped: %d\n", len(sel.NoopFiles))
+	}
 	if len(sel.Widening) > 0 {
 		fmt.Fprintln(w, "\nwidenings:")
 		for _, x := range sel.Widening {
@@ -426,6 +509,12 @@ func printSelection(w io.Writer, sel model.Selection) {
 		fmt.Fprintf(w, "\nnarrowed by dynamic records: %d\n", len(sel.Narrowed))
 		for _, n := range sel.Narrowed {
 			fmt.Fprintf(w, "  %s  %s\n", n.Unit, n.Reason)
+		}
+	}
+	if len(sel.CachedPassed) > 0 {
+		fmt.Fprintf(w, "\nelided by result cache: %d\n", len(sel.CachedPassed))
+		for _, c := range sel.CachedPassed {
+			fmt.Fprintf(w, "  %s  %s\n", c.Unit, c.Reason)
 		}
 	}
 }

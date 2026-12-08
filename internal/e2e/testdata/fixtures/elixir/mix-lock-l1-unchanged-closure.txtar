@@ -1,0 +1,23 @@
+mix.lock comment/whitespace-only edit leaves resolved closure unchanged and selects no tests.
+-- base/mix.exs --
+defmodule Demo.MixProject do
+  use Mix.Project
+  def project, do: [app: :demo, version: "0.1.0", deps: [{:jason, "~> 1.4"}]]
+end
+-- base/test/demo_test.exs --
+defmodule DemoTest do
+  use ExUnit.Case
+  test "ok", do: assert true
+end
+-- base/mix.lock --
+%{
+  "jason": {:hex, :jason, "1.4.0", "ccc", [:mix], [], "hexpm", "ddd"},
+}
+-- head/mix.lock --
+# reformatted
+%{
+  "jason": {:hex, :jason, "1.4.0", "ccc", [:mix], [], "hexpm", "ddd"},
+}
+-- want --
+scope none
+noselect test/demo_test.exs

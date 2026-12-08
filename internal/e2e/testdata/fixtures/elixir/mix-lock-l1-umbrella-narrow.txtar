@@ -1,0 +1,54 @@
+mix.lock L1 narrows a Hex bump in an umbrella repo to the consuming child app and its in_umbrella dependents, skipping unrelated sibling apps.
+-- base/mix.exs --
+defmodule Root.MixProject do
+  use Mix.Project
+  def project, do: [apps_path: "apps", deps: []]
+end
+-- base/apps/core/mix.exs --
+defmodule Core.MixProject do
+  use Mix.Project
+  def project, do: [app: :core, version: "0.1.0", deps: [{:jason, "~> 1.4"}]]
+end
+-- base/apps/core/test/core_test.exs --
+defmodule CoreTest do
+  use ExUnit.Case
+  test "ok", do: assert true
+end
+-- base/apps/web/mix.exs --
+defmodule Web.MixProject do
+  use Mix.Project
+  def project, do: [app: :web, version: "0.1.0", deps: [{:core, in_umbrella: true}]]
+end
+-- base/apps/web/test/web_test.exs --
+defmodule WebTest do
+  use ExUnit.Case
+  test "ok", do: assert true
+end
+-- base/apps/admin/mix.exs --
+defmodule Admin.MixProject do
+  use Mix.Project
+  def project, do: [app: :admin, version: "0.1.0", deps: [{:nimble_csv, "~> 1.2"}]]
+end
+-- base/apps/admin/test/admin_test.exs --
+defmodule AdminTest do
+  use ExUnit.Case
+  test "ok", do: assert true
+end
+-- base/mix.lock --
+%{
+  "decimal": {:hex, :decimal, "2.1.1", "aaa", [:mix], [], "hexpm", "bbb"},
+  "jason": {:hex, :jason, "1.4.0", "ccc", [:mix], [{:decimal, "~> 2.0", [hex: :decimal, repo: "hexpm", optional: true]}], "hexpm", "ddd"},
+  "nimble_csv": {:hex, :nimble_csv, "1.2.0", "eee", [:mix], [], "hexpm", "fff"},
+}
+-- head/mix.lock --
+%{
+  "decimal": {:hex, :decimal, "2.1.2", "aaa2", [:mix], [], "hexpm", "bbb2"},
+  "jason": {:hex, :jason, "1.4.0", "ccc", [:mix], [{:decimal, "~> 2.0", [hex: :decimal, repo: "hexpm", optional: true]}], "hexpm", "ddd"},
+  "nimble_csv": {:hex, :nimble_csv, "1.2.0", "eee", [:mix], [], "hexpm", "fff"},
+}
+-- want --
+notfull
+widen lock_changed
+select apps/core/test/core_test.exs
+select apps/web/test/web_test.exs
+noselect apps/admin/test/admin_test.exs

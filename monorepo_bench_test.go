@@ -126,7 +126,7 @@ func BenchmarkSelectMonorepo(b *testing.B) {
 			b.Fatal(err)
 		}
 		_ = ix0.Close()
-		// Remove .gob snapshots so warm-sqlite specifically measures batched SQLite Prefetch + parallel Analyze.
+		// Remove .bgs snapshots so warm-sqlite specifically measures batched SQLite Prefetch + parallel Analyze.
 		_ = os.RemoveAll(filepath.Join(stateDir, "analysis"))
 
 		b.ReportAllocs()

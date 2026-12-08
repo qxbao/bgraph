@@ -1,0 +1,25 @@
+Gradle version catalog alias referenced inside buildSrc convention plugin fails closed to full.
+-- base/settings.gradle.kts --
+rootProject.name = "demo"
+include(":core", ":other")
+-- base/gradle/libs.versions.toml --
+[libraries]
+junit = "org.junit.jupiter:junit-jupiter:5.10.0"
+-- base/buildSrc/src/main/kotlin/java-conventions.gradle.kts --
+dependencies {
+    testImplementation(libs.junit)
+}
+-- base/core/build.gradle.kts --
+plugins { java }
+-- base/core/src/test/java/CoreTest.java --
+class CoreTest {}
+-- base/other/build.gradle.kts --
+plugins { java }
+-- base/other/src/test/java/OtherTest.java --
+class OtherTest {}
+-- head/gradle/libs.versions.toml --
+[libraries]
+junit = "org.junit.jupiter:junit-jupiter:5.10.2"
+-- want --
+full
+widen global_input

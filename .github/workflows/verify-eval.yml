@@ -2,7 +2,7 @@
 # only on a push to the `verify` branch or by hand, never in the regular CI, and nothing runs on a developer machine.
 #
 # Two families of ecosystem names, each backed by evalkit/manifest/t2-<name>.json:
-#   static T2 (elixir, zig, scala, ...): for every repository the `plan` job emits N shard jobs; each clones the repository at
+#   static T2 (elixir, zig, scala, go, ...): for every repository the `plan` job emits N shard jobs; each clones the repository at
 #     its pinned R, installs the toolchain the manifest pins, and runs
 #       bgraph-eval t2 --ecosystem <eco> --repos <repo> --shard K/N --run-tests
 #     which seeds one-token bugs, runs the whole suite on each (the oracle) and checks that bgraph's selection for the mutant's
@@ -34,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       ecosystems:
-        description: "Comma-separated ecosystems without spaces, e.g. elixir,zig,scala,rust-dyn,dart-dyn (default: T2_CI_ECOS)"
+        description: "Comma-separated ecosystems without spaces, e.g. elixir,zig,scala,go,rust-dyn,dart-dyn (default: T2_CI_ECOS)"
         required: false
         default: ""
       shards:
@@ -55,7 +55,7 @@ concurrency:
 
 env:
   CGO_ENABLED: "0"
-  T2_CI_ECOS: elixir,zig,scala,rust-dyn,dart-dyn
+  T2_CI_ECOS: elixir,zig,scala,go,node,rust-dyn,dart-dyn
 
 jobs:
   build:
@@ -107,6 +107,7 @@ jobs:
               fi
               case "$eco" in
                 *-dyn) family=dyn base=${eco%-dyn} n=1 ;;
+                lock-*) family=lock base=${eco#lock-} n=$shards ;;
                 *) family=t2 base=$eco n=$shards ;;
               esac
               jq -c --arg eco "$eco" --arg family "$family" --arg base "$base" --argjson n "$n" --arg filter "${REPOS:-}" '
@@ -197,6 +198,13 @@ jobs:
             ~/.cache/mill
           key: t2-scala-${{ matrix.dir }}-${{ matrix.r }}
           restore-keys: t2-scala-${{ matrix.dir }}-
+      # The module cache is not cached: GOFLAGS=-mod=mod and per-repo GOCACHE dirs live under the T2 dir.
+      - name: Go toolchain
+        if: matrix.eco == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.toolchain.go }}
+          cache: false
       - name: Rust toolchain
         if: matrix.eco == 'rust-dyn'
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -226,6 +234,27 @@ jobs:
           path: ~/.pub-cache
           key: t2-dart-dyn-${{ matrix.dir }}-${{ matrix.r }}
           restore-keys: t2-dart-dyn-${{ matrix.dir }}-
+      - name: Node.js
+        if: matrix.eco == 'node' || matrix.eco == 'lock-node'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.toolchain.node }}
+      - name: Python
+        if: matrix.eco == 'lock-python'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.toolchain.python }}
+      - name: uv
+        if: matrix.eco == 'lock-python'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Poetry
+        if: matrix.eco == 'lock-python' && matrix.toolchain.poetry
+        env:
+          POETRY: ${{ matrix.toolchain.poetry }}
+        run: |
+          set -euo pipefail
+          uv tool install "poetry==$POETRY"
+          poetry --version
 
       # Full clones: the dynamic-layer evaluation clones from this checkout and its guard rate walks 300 commits of history.
       - name: Clone ${{ matrix.name }} at R
@@ -241,6 +270,22 @@ jobs:
           git -C "$T2_DIR/$DIR" config core.autocrlf false
           git -C "$T2_DIR/$DIR" checkout --quiet --detach "$R"
           git -C "$T2_DIR/$DIR" log -1 --format='%H %cs %s'
+      # The mutation generator loads TypeScript from <t2>/tools (the manifest's "ts"); pnpm is installed there too, since corepack
+      # cannot fetch every repository's packageManager. The install command comes from the manifest's toolchain.
+      - name: Node dependencies
+        if: matrix.eco == 'node' || matrix.eco == 'lock-node'
+        env:
+          DIR: ${{ matrix.dir }}
+          PNPM: ${{ matrix.toolchain.pnpm }}
+          INSTALL: ${{ matrix.toolchain.install }}
+        run: |
+          set -euo pipefail
+          T2_DIR=$RUNNER_TEMP/t2
+          npm install --prefix "$T2_DIR/tools" --no-audit --no-fund typescript@5.5.4 ${PNPM:+"pnpm@$PNPM"}
+          export PATH="$T2_DIR/tools/node_modules/.bin:$PATH"
+          [ "${{ matrix.family }}" = lock ] && exit 0
+          cd "$T2_DIR/$DIR"
+          bash -euo pipefail -c "$INSTALL"
       # Public artifact repositories rate-limit (HTTP 429) now and then: fetch the build tool before the baseline needs it.
       - name: Warm up the build tool
         if: matrix.eco == 'scala'
@@ -269,10 +314,21 @@ jobs:
           NAME: ${{ matrix.name }}
           SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail  # shell: bash runs with -e; the exit codes are read below
           T2_DIR=$RUNNER_TEMP/t2
           bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
           chmod +x "$bin"
+          if [ "${{ matrix.family }}" = lock ]; then
+            "$bin" lock --manifest "evalkit/manifest/t2-$ECO.json" --dir "$T2_DIR" --repos "$NAME" --shard "$SHARD" \
+              --run-tests --budget 200m --out "$T2_DIR/out"
+            code=$?
+            echo "code=$code" >>"$GITHUB_OUTPUT"
+            {
+              echo "### $ECO $NAME shard $SHARD: lockfile replay (exit $code)"
+              head -n 6 "$T2_DIR/out/lock.md" 2>/dev/null || true
+            } >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # The dynamic-layer families build the static oracle of their own manifest, unsharded.
           shard=(--shard "$SHARD")
           [ "${{ matrix.family }}" = dyn ] && shard=()
@@ -293,7 +349,7 @@ jobs:
           BASE: ${{ matrix.base }}
           NAME: ${{ matrix.name }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail  # shell: bash runs with -e; the exit codes are read below
           T2_DIR=$RUNNER_TEMP/t2
           bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
           man="evalkit/manifest/t2-$ECO.json"
@@ -366,20 +422,33 @@ jobs:
           path: ${{ runner.temp }}/dyn
       - name: Merge and judge
         run: |
-          set -uo pipefail
+          set +e -uo pipefail  # shell: bash runs with -e; the exit codes are read below
           bin="$RUNNER_TEMP/bgraph-eval-bin/bgraph-eval"
           chmod +x "$bin"
           fail=0
-          echo "## Static T2 (every ecosystem, shards merged)" >>"$GITHUB_STEP_SUMMARY"
-          "$bin" t2-merge --out "$RUNNER_TEMP/merged" "$RUNNER_TEMP/shards"
-          code=$?
-          cat "$RUNNER_TEMP/merged/summary.md" >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no merged summary (exit $code)" >>"$GITHUB_STEP_SUMMARY"
-          case $code in
-            0) ;;
-            1) echo "::error::T2 safety violation: a mutant killed by the full suite is missed by bgraph's selection"; fail=1 ;;
-            3) echo "::error::T2 evidence is missing for at least one repository (see the summary)"; fail=1 ;;
-            *) echo "::error::bgraph-eval t2-merge failed (exit $code)"; fail=1 ;;
-          esac
+          if [ -n "$(find "$RUNNER_TEMP/shards" -name t2.json 2>/dev/null | head -n 1)" ]; then
+            echo "## Static T2 (every ecosystem, shards merged)" >>"$GITHUB_STEP_SUMMARY"
+            "$bin" t2-merge --out "$RUNNER_TEMP/merged" "$RUNNER_TEMP/shards"
+            code=$?
+            cat "$RUNNER_TEMP/merged/summary.md" >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no merged summary (exit $code)" >>"$GITHUB_STEP_SUMMARY"
+            case $code in
+              0) ;;
+              1) echo "::error::T2 safety violation: a mutant killed by the full suite is missed by bgraph's selection"; fail=1 ;;
+              3) echo "::error::T2 evidence is missing for at least one repository (see the summary)"; fail=1 ;;
+              *) echo "::error::bgraph-eval t2-merge failed (exit $code)"; fail=1 ;;
+            esac
+          fi
+          if [ -n "$(find "$RUNNER_TEMP/shards" -name lock.json 2>/dev/null | head -n 1)" ]; then
+            "$bin" lock-merge --out "$RUNNER_TEMP/merged/lock" "$RUNNER_TEMP/shards" >/dev/null
+            code=$?
+            cat "$RUNNER_TEMP/merged/lock/lock.md" >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no lockfile replay summary (exit $code)" >>"$GITHUB_STEP_SUMMARY"
+            case $code in
+              0) ;;
+              1) echo "::error::lockfile replay: a test red under a changed dependency is missed by bgraph's selection"; fail=1 ;;
+              3) echo "::error::lockfile replay: evidence is missing for at least one repository (see the summary)"; fail=1 ;;
+              *) echo "::error::bgraph-eval lock-merge failed (exit $code)"; fail=1 ;;
+            esac
+          fi
           for base in rust dart; do
             files=$(find "$RUNNER_TEMP/dyn" -path "*/dyn-$base-*/t2/t2.json" 2>/dev/null | sort | paste -sd, -)
             [ -n "$files" ] || continue

@@ -2,9 +2,6 @@ package elixir
 
 import (
 	"path"
-	"reflect"
-	"slices"
-	"sync"
 	"sync/atomic"
 
 	"github.com/qxbao/bgraph/internal/eco"
@@ -16,7 +13,7 @@ import (
 // ClassifyChange claims Mix manifests, lockfiles, Elixir configuration files, Mix-compiled Erlang/Leex/Yecc
 // sources under src/, and unreferenced templates or priv/** assets so umbrella and path consumers are never missed.
 // Source and test .ex/.exs files are left to the graph walk (and selector's unreferenced-file rule for orphans).
-func (*Eco) ClassifyChange(f string, base, head tree.Tree, a *eco.Analysis) ([]model.Widening, bool) {
+func (e *Eco) ClassifyChange(f string, base, head tree.Tree, a *eco.Analysis) ([]model.Widening, bool) {
 	if skipPath(f) {
 		return nil, false
 	}
@@ -34,7 +31,7 @@ func (*Eco) ClassifyChange(f string, base, head tree.Tree, a *eco.Analysis) ([]m
 		return nil, false
 	}
 
-	rb, rh := classifyRepo(base), classifyRepo(head)
+	rb, rh := e.repoOf(base), e.repoOf(head)
 	if rb == nil && rh == nil {
 		return nil, false
 	}
@@ -80,25 +77,7 @@ func (*Eco) ClassifyChange(f string, base, head tree.Tree, a *eco.Analysis) ([]m
 		return s.widenings(reason, f, detail), true
 
 	case baseName == "mix.lock":
-		s := newScopes(sides)
-		claimed := false
-		for _, r := range sides {
-			if r == nil {
-				continue
-			}
-			for _, owner := range r.lockOwners[f] {
-				claimed = true
-				s.addWithUmbrella(owner)
-				if p := r.projs[owner]; p != nil && p.opaque != "" {
-					s.tree[owner] = true
-				}
-			}
-		}
-		if !claimed {
-			return nil, false
-		}
-		s.dependents()
-		return s.widenings(model.ReasonLockChanged, f, "mix.lock at level L0 (resolved versions not compared)"), true
+		return e.classifyLock(f, base, head, sides)
 
 	case isHarmlessConfig(baseName):
 		for _, r := range sides {
@@ -318,44 +297,3 @@ func (s *scopes) widenings(reason, path, detail string) []model.Widening {
 
 // repoLoads counts Mix repository models built (tests check the ClassifyChange memo).
 var repoLoads atomic.Int64
-
-// classifyMemo keeps the Mix model of the last trees ClassifyChange saw: the selector classifies every changed file
-// against the same base and head trees, and building the model walks the whole tree and lexes every mix.exs. Only trees
-// held by pointer are memoized (a commit tree is immutable; a working tree is a new snapshot per selection), and the
-// entry keeps its tree alive, so a pointer is never reused for another tree while it is cached.
-var classifyMemo struct {
-	sync.Mutex
-	entries []memoEntry
-}
-
-type memoEntry struct {
-	t tree.Tree
-	r *repo
-}
-
-const classifyMemoSize = 4
-
-func classifyRepo(t tree.Tree) *repo {
-	if t == nil {
-		return nil
-	}
-	if reflect.ValueOf(t).Kind() != reflect.Pointer {
-		return loadRepo(t)
-	}
-	classifyMemo.Lock()
-	for _, e := range classifyMemo.entries {
-		if e.t == t {
-			classifyMemo.Unlock()
-			return e.r
-		}
-	}
-	classifyMemo.Unlock()
-	r := loadRepo(t)
-	classifyMemo.Lock()
-	defer classifyMemo.Unlock()
-	classifyMemo.entries = append(classifyMemo.entries, memoEntry{t, r})
-	if n := len(classifyMemo.entries); n > classifyMemoSize {
-		classifyMemo.entries = slices.Delete(classifyMemo.entries, 0, n-classifyMemoSize)
-	}
-	return r
-}

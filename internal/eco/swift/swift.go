@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/qxbao/bgraph/internal/classify"
 	"github.com/qxbao/bgraph/internal/eco"
@@ -21,11 +22,46 @@ const (
 	AnalyzerVersion = "swift-7"
 )
 
-type Eco struct{}
+type Eco struct {
+	mu    sync.Mutex
+	cache map[tree.Tree]map[string]*project
+}
 
 func New() *Eco              { return &Eco{} }
 func (*Eco) Name() string    { return Runner }
 func (*Eco) Version() string { return AnalyzerVersion }
+
+func (e *Eco) projectsOf(t tree.Tree) map[string]*project {
+	if t == nil {
+		return nil
+	}
+	e.mu.Lock()
+	ps, ok := e.cache[t]
+	e.mu.Unlock()
+	if ok {
+		return ps
+	}
+	ps = loadProjects(t)
+	e.mu.Lock()
+	if e.cache == nil || len(e.cache) >= 8 {
+		e.cache = map[tree.Tree]map[string]*project{}
+	}
+	e.cache[t] = ps
+	e.mu.Unlock()
+	return ps
+}
+
+func cloneProjects(src map[string]*project) map[string]*project {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]*project, len(src))
+	for d, p := range src {
+		cp := *p
+		out[d] = &cp
+	}
+	return out
+}
 
 func UnitID(dir, target string) string {
 	if dir == "" {
@@ -209,9 +245,10 @@ type builder struct {
 	reported map[string]bool
 }
 
-func (*Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.Analysis, error) {
+func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.Analysis, error) {
 	a := &eco.Analysis{}
-	ps := loadProjects(t)
+	// Clone shallow project structs because Analyze sets per-run flags (runtimeTools, whole, native).
+	ps := cloneProjects(e.projectsOf(t))
 	if len(ps) == 0 {
 		return a, nil
 	}

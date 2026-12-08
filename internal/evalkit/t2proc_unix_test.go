@@ -4,6 +4,7 @@ package evalkit
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"testing"
 	"time"
@@ -33,5 +34,24 @@ func TestRunProcLeftoverDescendantIsNotAnError(t *testing.T) {
 	out, _, to, err := runProc(context.Background(), t.TempDir(), nil, 5*time.Minute, "sh", "-c", "echo ok; setsid sleep 600 & exit 0")
 	if to || err != nil || out != "ok\n" {
 		t.Errorf("got out=%q timedOut=%v err=%v", out, to, err)
+	}
+}
+
+// A mutant that makes the suite print without bound (a loop around a log call) is killed once stdout passes the output limit
+// and counts as timed out, instead of growing bgraph-eval's memory until the CI runner dies.
+func TestRunProcKillsAtTheOutputLimit(t *testing.T) {
+	old := maxProcStdout
+	maxProcStdout = 1 << 20
+	t.Cleanup(func() { maxProcStdout = old })
+	t0 := time.Now()
+	out, _, to, err := runProc(context.Background(), t.TempDir(), nil, 2*time.Minute, "sh", "-c", "yes bgraph-eval")
+	if !to || !errors.Is(err, errOutputLimit) {
+		t.Errorf("timedOut=%v err=%v, want a timeout with errOutputLimit", to, err)
+	}
+	if len(out) != maxProcStdout {
+		t.Errorf("kept %d bytes of stdout, want the first %d", len(out), maxProcStdout)
+	}
+	if d := time.Since(t0); d > time.Minute {
+		t.Errorf("runProc returned after %v", d)
 	}
 }

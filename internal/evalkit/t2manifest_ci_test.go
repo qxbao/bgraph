@@ -11,7 +11,7 @@ import (
 // The CI-run T2 manifests must parse, pin full commit SHAs, name a toolchain and target the ecosystem their file name says.
 func TestCIT2Manifests(t *testing.T) {
 	sha := regexp.MustCompile(`^[0-9a-f]{40}$`)
-	for _, eco := range []string{"elixir", "zig"} {
+	for _, eco := range []string{"elixir", "zig", "go"} {
 		m, err := LoadT2Manifest(filepath.Join("..", "..", "evalkit", "manifest", "t2-"+eco+".json"))
 		if err != nil {
 			t.Fatalf("%s: %v", eco, err)
@@ -53,6 +53,8 @@ func TestVerifyEvalDefaultEcosystems(t *testing.T) {
 			want = strings.TrimSuffix(eco, "-dyn")
 		case eco == "scala":
 			want = "jvm"
+		case eco == "node":
+			want = "" // a Node repo leaves eco empty
 		}
 		dirs := map[string]bool{}
 		for _, r := range man.Repos {
@@ -61,6 +63,9 @@ func TestVerifyEvalDefaultEcosystems(t *testing.T) {
 			}
 			if eco == "scala" && (r.Jdk == "" || (r.Runner != "sbt" && r.Runner != "mill")) {
 				t.Errorf("%s: %s needs jdk and runner sbt|mill for the toolchain steps", eco, r.Name)
+			}
+			if eco == "node" && (r.Toolchain["node"] == "" || r.Toolchain["install"] == "") {
+				t.Errorf("%s: %s needs toolchain.node and toolchain.install for the Node steps", eco, r.Name)
 			}
 			dirs[r.Dir] = true
 		}

@@ -1,0 +1,31 @@
+A build plugin the runner config imports uses rolldown to configure the build (hono's vite.config.ts and build/dts-plugins.ts):
+every test depends on the config, so the plugin's bundler import is not a computed load of every test. A test bundling code
+itself still is.
+-- base/package.json --
+{"name":"app","devDependencies":{"vitest":"^3.0.0","vite":"^7.0.0","rolldown":"^1.0.0","esbuild":"^0.25.0"}}
+-- base/vite.config.ts --
+import { defineConfig } from 'vite'
+import { dtsPlugin } from './build/dts-plugins'
+export default defineConfig({ plugins: [dtsPlugin()] })
+-- base/build/dts-plugins.ts --
+import { RolldownMagicString } from 'rolldown'
+export const dtsPlugin = () => ({ name: 'dts', transform: (s: string) => new RolldownMagicString(s).toString() })
+-- base/src/a.ts --
+export const a = 1
+-- base/src/a.test.ts --
+import { a } from './a'
+-- base/src/b.ts --
+export const b = 1
+-- base/src/b.test.ts --
+import { b } from './b'
+-- base/src/color.ts --
+export const color = () => true
+-- base/src/color.test.ts --
+import * as esbuild from 'esbuild'
+const entry = new URL('./color.ts', import.meta.url).pathname
+-- head/src/a.ts --
+export const a = 2
+-- want --
+select src/a.test.ts
+select src/color.test.ts
+noselect src/b.test.ts

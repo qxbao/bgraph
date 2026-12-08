@@ -22,7 +22,16 @@ import (
 )
 
 func TestActionAndWorkflowYAMLValid(t *testing.T) {
-	for _, rel := range []string{"../../action.yml", "../../.github/workflows/ci.yml"} {
+	for _, rel := range []string{
+		"../../action.yml",
+		"../../.github/workflows/ci.yml",
+		"../../docs/ci/select-github-actions.yml",
+		"../../docs/ci/shadow-github-actions.yml",
+		"../../docs/ci/record-github-actions.yml",
+		"../../docs/ci/gitlab-ci.yml",
+		"../../docs/ci/buildkite.pipeline.yml",
+		"../../docs/ci/circleci-config.yml",
+	} {
 		b, err := os.ReadFile(filepath.FromSlash(rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)

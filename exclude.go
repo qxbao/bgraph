@@ -48,6 +48,16 @@ func (e excludeEco) ClassifyChange(p string, base, head tree.Tree, a *eco.Analys
 	return e.Ecosystem.ClassifyChange(p, e.views.of(base, e.rf), e.views.of(head, e.rf), a)
 }
 
+func (e excludeEco) NarrowChange(in eco.NarrowInput) eco.NarrowResult {
+	n, ok := e.Ecosystem.(eco.Narrower)
+	if !ok {
+		return eco.NarrowResult{}
+	}
+	in.BaseTree = e.views.of(in.BaseTree, e.rf)
+	in.HeadTree = e.views.of(in.HeadTree, e.rf)
+	return n.NarrowChange(in)
+}
+
 func (e excludeEco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.Analysis, error) {
 	a, err := e.Ecosystem.Analyze(ctx, e.views.of(t, e.rf), sc)
 	if err != nil || a == nil {

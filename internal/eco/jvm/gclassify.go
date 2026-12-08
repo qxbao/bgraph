@@ -66,6 +66,9 @@ func (e *Eco) classifyGradle(p string, base, head tree.Tree) ([]model.Widening, 
 		return "", false
 	}
 	if shared {
+		if what == "version catalog" {
+			return e.classifyGradleCatalog(p, dir, models, base, head)
+		}
 		if root, found := rootFor(dir); found {
 			reason := model.ReasonGlobalInput
 			return []model.Widening{scopeWiden(reason, p, root, what+" changed: it configures every project of the build")}, true

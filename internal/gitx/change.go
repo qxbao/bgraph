@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/qxbao/bgraph/internal/glob"
 )
 
 // Status is a file's state relative to base: 'A' added, 'M' modified, 'D' deleted, 'T' type change (file ↔ symlink ↔ gitlink).
@@ -23,6 +25,9 @@ type ChangedFile struct {
 	// Untracked: the file exists only in the working tree, git does not track it (status '?'), and no tracked entry of base
 	// or the index has its path.
 	Untracked bool
+	// wtDirty: git diff --raw reported a zero new-OID (working tree differs from index), so buildWorkTree must hash disk content
+	// even if git status skipped the path via an explicit [index] exclude pathspec.
+	wtDirty bool
 }
 
 // Change is the set of changes between base and the working tree.
@@ -34,9 +39,55 @@ type Change struct {
 	Files []ChangedFile
 }
 
+// BuildExcludePathspecs translates explicitly configured bgraph.toml [index] exclude glob patterns into
+// git :(exclude,glob) pathspecs for `git status --untracked-files=all`. Never hardcodes any excludes.
+// Patterns using syntax git's :(exclude,glob) cannot represent accurately (braces, colons, negations) or
+// matching bgraph.toml are skipped fail-closed so git still reports them and selector-level filtering handles them.
+func BuildExcludePathspecs(excludeGlobs []string) []string {
+	specs, _ := compileExcludeSpecs(excludeGlobs)
+	return specs
+}
+
+func compileExcludeSpecs(excludeGlobs []string) ([]string, []*glob.Pattern) {
+	if len(excludeGlobs) == 0 {
+		return nil, nil
+	}
+	var specs []string
+	var pats []*glob.Pattern
+	seen := make(map[string]bool, len(excludeGlobs))
+	for _, raw := range excludeGlobs {
+		pat := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+		pat = strings.TrimPrefix(pat, "./")
+		if pat == "" || pat == "." || pat == "**" || pat == "**/*" || strings.HasPrefix(pat, "!") {
+			continue
+		}
+		if strings.ContainsAny(pat, "{}():\x00\n\r") {
+			continue
+		}
+		gp, err := glob.Compile(pat)
+		if err != nil || gp.Match("bgraph.toml") {
+			continue
+		}
+		spec := ":(exclude,glob)" + pat
+		if !seen[spec] {
+			seen[spec] = true
+			specs = append(specs, spec)
+			pats = append(pats, gp)
+		}
+	}
+	return specs, pats
+}
+
 // Snapshot captures the working tree's change set against base and returns the working tree. Runs exactly 3 git processes in parallel.
 // base should be a full OID (from RevParse); otherwise Snapshot resolves it itself (one extra spawn).
 func (r *Repo) Snapshot(ctx context.Context, base string) (Change, *WorkTree, error) {
+	return r.SnapshotWithExcludes(ctx, base, nil)
+}
+
+// SnapshotWithExcludes is like Snapshot, passing :(exclude,glob) pathspecs to `git status --untracked-files=all`
+// ONLY for patterns explicitly declared in bgraph.toml [index] exclude (never hardcoding excludes).
+// Tracked files inside excluded directories are still returned by `git diff --raw` and `git ls-files`.
+func (r *Repo) SnapshotWithExcludes(ctx context.Context, base string, excludeGlobs []string) (Change, *WorkTree, error) {
 	if !isHexOID(base) {
 		oid, err := r.RevParse(ctx, base)
 		if err != nil {
@@ -46,6 +97,13 @@ func (r *Repo) Snapshot(ctx context.Context, base string) (Change, *WorkTree, er
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	statusArgs := []string{"status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--no-renames"}
+	specs, excludedPats := compileExcludeSpecs(excludeGlobs)
+	if len(specs) > 0 {
+		statusArgs = append(statusArgs, "--", ".")
+		statusArgs = append(statusArgs, specs...)
+	}
 
 	var diffOut, lsOut, idxOut []byte
 	var errs [3]error
@@ -59,7 +117,7 @@ func (r *Repo) Snapshot(ctx context.Context, base string) (Change, *WorkTree, er
 	}
 	wg.Add(3)
 	go run(0, &diffOut, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", base, "--")
-	go run(1, &lsOut, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--no-renames")
+	go run(1, &lsOut, statusArgs...)
 	go run(2, &idxOut, "ls-files", "-z", "-s")
 	wg.Wait()
 	// Report the root-cause error, not the "context canceled" caused by the chained cancel().
@@ -106,7 +164,7 @@ func (r *Repo) Snapshot(ctx context.Context, base string) (Change, *WorkTree, er
 	}
 	slices.SortFunc(ch.Files, func(a, b ChangedFile) int { return strings.Compare(a.Path, b.Path) })
 
-	wt := buildWorkTree(r.Root, idx, ls, diff)
+	wt := buildWorkTree(r.Root, idx, ls, diff, excludedPats)
 	return ch, wt, nil
 }
 
@@ -133,6 +191,9 @@ func addChange(m map[string]ChangedFile, f ChangedFile) {
 		old.Status = 'T'
 	default:
 		old.Status = 'M'
+	}
+	if f.wtDirty {
+		old.wtDirty = true
 	}
 	m[f.Path] = old
 }
@@ -177,23 +238,36 @@ func parseRaw(b []byte) ([]ChangedFile, error) {
 		}
 		i += npaths
 		om, nm := f[0], f[1]
+		wtDirty := isZeroOID(f[3])
 		switch st {
 		case 'A', 'M', 'D', 'T':
-			out = append(out, ChangedFile{Path: paths[0], Status: Status(st), OldMode: om, NewMode: nm})
+			out = append(out, ChangedFile{Path: paths[0], Status: Status(st), OldMode: om, NewMode: nm, wtDirty: wtDirty})
 		case 'U':
 			// Unmerged: treat as modified; addChange merges with other records of the same path if any.
-			out = append(out, ChangedFile{Path: paths[0], Status: 'M', OldMode: om, NewMode: nm})
+			out = append(out, ChangedFile{Path: paths[0], Status: 'M', OldMode: om, NewMode: nm, wtDirty: true})
 		case 'R': // defensive: --no-renames should never produce this
 			out = append(out,
 				ChangedFile{Path: paths[0], Status: 'D', OldMode: om, NewMode: "000000"},
-				ChangedFile{Path: paths[1], Status: 'A', OldMode: "000000", NewMode: nm})
+				ChangedFile{Path: paths[1], Status: 'A', OldMode: "000000", NewMode: nm, wtDirty: wtDirty})
 		case 'C':
-			out = append(out, ChangedFile{Path: paths[1], Status: 'A', OldMode: "000000", NewMode: nm})
+			out = append(out, ChangedFile{Path: paths[1], Status: 'A', OldMode: "000000", NewMode: nm, wtDirty: wtDirty})
 		default:
 			return nil, fmt.Errorf("gitx: diff --raw: unknown status %q for %q", f[4], paths[0])
 		}
 	}
 	return out, nil
+}
+
+func isZeroOID(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != '0' {
+			return false
+		}
+	}
+	return true
 }
 
 type lsFiles struct {

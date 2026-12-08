@@ -42,6 +42,20 @@ func (e *Eco) applyDeclarations(t tree.Tree, configs map[string]testConfig) (ali
 			}
 			tc.opaque = kept
 			tc.testGlobs = append(tc.testGlobs, d.Tests...)
+			for i := range tc.runners {
+				if tc.runners[i].file != d.File {
+					continue
+				}
+				for _, gp := range d.Tests {
+					tc.runners[i].testGlobs = append(tc.runners[i].testGlobs, gp)
+					tc.runners[i].globPrefixes = append(tc.runners[i].globPrefixes, gp.StaticPrefix())
+				}
+				if tc.runners[i].testsOpaque {
+					tc.runners[i].testsOpaque = slices.ContainsFunc(tc.opaque, func(op string) bool {
+						return strings.HasPrefix(op, d.File+": ") && isTestPatternEntry(op)
+					})
+				}
+			}
 			if tc.testsOpaque {
 				tc.testsOpaque = slices.ContainsFunc(tc.opaque, isTestPatternEntry)
 			}

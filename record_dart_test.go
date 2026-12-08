@@ -526,6 +526,50 @@ void main() {
 	}
 }
 
+func TestRecordDartTaintedFixtureEdgeKeptEndToEnd(t *testing.T) {
+	fake := buildFakeDartToolchain(t)
+	mathSrc := "int add(int a, int b) {\n  return a + b;\n}\n\nint mul(int a, int b) {\n  return a * b;\n}\n"
+	root := testRepo(t, map[string]string{
+		".gitignore":                  ".dart_tool/\n",
+		"pubspec.yaml":                "name: app\nenvironment:\n  sdk: '>=3.0.0 <4.0.0'\ndev_dependencies:\n  test: any\n",
+		"lib/math.dart":               mathSrc,
+		"test/add_test.dart":          "import 'package:app/math.dart';\nimport 'package:test/test.dart';\nvoid main() {\n  add(1, 2);\n}\n",
+		"test/mul_test.dart":          "import 'package:app/math.dart';\nimport 'package:test/test.dart';\nvoid main() {\n  mul(2, 3);\n}\n",
+		"test/fixture_edge_test.dart": "import 'package:test/test.dart';\nvoid main() {\n  final p = 'lib/math.dart';\n  expect(p, isNotEmpty);\n}\n",
+	})
+	writeDartPkgConfig(t, root, "app")
+	state := t.TempDir()
+	ctx := context.Background()
+
+	ix, err := Open(ctx, root, Options{MemoryOnly: true, StateDir: state, Dart: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+
+	sum, err := ix.Record(ctx, RecordOptions{Eco: "dart", Jobs: 2, Timeout: time.Minute})
+	if err != nil {
+		t.Fatalf("Record failed: %v", err)
+	}
+	if sum.Units != 3 || sum.Complete != 3 {
+		t.Fatalf("expected all 3 records complete, got %+v", sum)
+	}
+
+	// Edit mul() body in lib/math.dart: add_test.dart narrows out, mul_test.dart stays, AND fixture_edge_test.dart
+	// MUST stay because static graph reaches it via EdgeFixtureData (non-plain edge -> WalkTainted)!
+	if err := os.WriteFile(filepath.Join(root, "lib", "math.dart"), []byte(strings.Replace(mathSrc, "a * b", "a * b + 1", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sel, err := ix.Select(ctx, Change{Base: "HEAD", Worktree: true, Dynamic: DynamicOn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(selectedUnits(sel), []string{"test/fixture_edge_test.dart", "test/mul_test.dart"}) ||
+		!slices.Equal(narrowedUnits(sel), []string{"test/add_test.dart"}) {
+		t.Fatalf("tainted fixture edge test must be kept: kept=%v narrowed=%v warnings=%+v", selectedUnits(sel), narrowedUnits(sel), sel.Warnings)
+	}
+}
+
 // Per-file Dart reasons group under one histogram key each.
 func TestReasonKeyGroupsDartReasons(t *testing.T) {
 	for why, want := range map[string]string{

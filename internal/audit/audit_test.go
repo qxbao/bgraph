@@ -283,6 +283,102 @@ func TestJUnitPHPClassAndSuiteFailure(t *testing.T) {
 	}
 }
 
+func TestFlakyAndSkippedExtractionAcrossAllFormats(t *testing.T) {
+	// 1. JUnit: flakyFailure, rerunFailure, skipped, and clean pass.
+	junitXML := `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="suite" file="tests/test_a.py">
+  <testcase name="test_pass" classname="tests.test_a" file="tests/test_a.py" time="0.02"/>
+  <testcase name="test_flaky" classname="tests.test_a" file="tests/test_a.py" time="0.03">
+    <flakyFailure message="intermittent timeout"/>
+  </testcase>
+  <testcase name="test_rerun" classname="tests.test_a" file="tests/test_a.py" time="0.01">
+    <rerunFailure message="retried"/>
+  </testcase>
+  <testcase name="test_skip" classname="tests.test_a" file="tests/test_a.py" time="0.00">
+    <skipped message="needs gpu"/>
+  </testcase>
+</testsuite>`
+	rj, err := ParseBytes([]byte(junitXML), FormatJUnit)
+	if err != nil {
+		t.Fatalf("junit: %v", err)
+	}
+	if len(rj.Passed) != 1 || len(rj.Flaky) != 2 || len(rj.Skipped) != 1 || len(rj.Failures) != 0 {
+		t.Fatalf("junit got passed=%d flaky=%d skipped=%d failures=%d", len(rj.Passed), len(rj.Flaky), len(rj.Skipped), len(rj.Failures))
+	}
+
+	// 2. Jest/Vitest JSON: file with pending assertion is skipped (not in Passed); clean file is in Passed.
+	jestJSON := `{"testResults":[
+		{"name":"src/a.test.js","status":"passed","assertionResults":[
+			{"fullName":"a ok","status":"passed","duration":5},
+			{"fullName":"a pending","status":"pending","duration":0}
+		]},
+		{"name":"src/b.test.js","status":"passed","assertionResults":[
+			{"fullName":"b ok","status":"passed","duration":7}
+		]}
+	]}`
+	rjest, err := ParseBytes([]byte(jestJSON), FormatJestJSON)
+	if err != nil {
+		t.Fatalf("jest: %v", err)
+	}
+	if len(rjest.Passed) != 1 || rjest.Passed[0].Test != "src/b.test.js" || len(rjest.Skipped) != 1 {
+		t.Fatalf("jest got passed=%+v skipped=%+v", rjest.Passed, rjest.Skipped)
+	}
+
+	// 3. Playwright JSON: expected, flaky, skipped.
+	pwJSON := `{"config":{"rootDir":"/repo/e2e"},"suites":[{"title":"a.spec.ts","file":"a.spec.ts","specs":[
+		{"title":"ok","ok":true,"file":"a.spec.ts","tests":[{"status":"expected","results":[{"status":"passed","duration":10}]}]},
+		{"title":"flaky","ok":true,"file":"a.spec.ts","tests":[{"status":"flaky","results":[{"status":"failed"},{"status":"passed"}]}]},
+		{"title":"skip","ok":true,"file":"a.spec.ts","tests":[{"status":"skipped","results":[{"status":"skipped"}]}]}
+	]}]}`
+	rpw, err := ParseBytes([]byte(pwJSON), FormatPlaywright)
+	if err != nil {
+		t.Fatalf("playwright: %v", err)
+	}
+	if len(rpw.Passed) != 1 || len(rpw.Flaky) != 1 || len(rpw.Skipped) != 1 {
+		t.Fatalf("playwright got passed=%d flaky=%d skipped=%d", len(rpw.Passed), len(rpw.Flaky), len(rpw.Skipped))
+	}
+
+	// 4. TRX: Passed + NotExecuted.
+	trxXML := `<?xml version="1.0"?><TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+		<TestDefinitions>
+			<UnitTest id="1" storage="/repo/tests/A.Tests/bin/A.Tests.dll"><TestMethod className="A.Tests.T" name="Ok"/></UnitTest>
+			<UnitTest id="2" storage="/repo/tests/A.Tests/bin/A.Tests.dll"><TestMethod className="A.Tests.T" name="Skip"/></UnitTest>
+		</TestDefinitions>
+		<Results>
+			<UnitTestResult testId="1" testName="Ok" outcome="Passed"/>
+			<UnitTestResult testId="2" testName="Skip" outcome="NotExecuted"/>
+		</Results>
+		<ResultSummary outcome="Completed"><Counters total="2" executed="1" passed="1" notExecuted="1"/></ResultSummary>
+	</TestRun>`
+	rtrx, err := ParseBytes([]byte(trxXML), FormatTRX)
+	if err != nil {
+		t.Fatalf("trx: %v", err)
+	}
+	if len(rtrx.Passed) != 1 || len(rtrx.Skipped) != 1 || rtrx.Skipped[0].Case != "Skip" {
+		t.Fatalf("trx got passed=%+v skipped=%+v", rtrx.Passed, rtrx.Skipped)
+	}
+
+	// 5. go-json: test-level skip excludes pkg from Passed & records Skipped; [no test files] pkg skip is ignored;
+	// clean pkg records both top-level test Case and package pass.
+	goJSON := `{"Action":"skip","Package":"example.com/lib"}
+{"Action":"pass","Package":"example.com/partial","Test":"TestA","Elapsed":0.01}
+{"Action":"skip","Package":"example.com/partial","Test":"TestB","Elapsed":0.00}
+{"Action":"pass","Package":"example.com/partial","Elapsed":0.02}
+{"Action":"pass","Package":"example.com/clean","Test":"TestClean","Elapsed":0.01}
+{"Action":"pass","Package":"example.com/clean","Elapsed":0.02}
+`
+	rgo, err := ParseBytes([]byte(goJSON), FormatGoJSON)
+	if err != nil {
+		t.Fatalf("go-json: %v", err)
+	}
+	if len(rgo.Skipped) != 1 || rgo.Skipped[0].Package != "example.com/partial" || rgo.Skipped[0].Test != "TestB" {
+		t.Fatalf("go-json skipped=%+v", rgo.Skipped)
+	}
+	if len(rgo.Passed) != 2 {
+		t.Fatalf("go-json expected 2 passed entries (TestClean + package pass), got %+v", rgo.Passed)
+	}
+}
+
 func TestTRXAbortAfterFailuresAndCodeBase(t *testing.T) {
 	// A test failed, then the host crashed: the crash must still surface (the tests that never ran may have been narrowed
 	// out). codeBase keeps the real case while VSTest lowercases storage, so codeBase wins.

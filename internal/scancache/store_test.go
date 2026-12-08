@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -569,6 +570,17 @@ func TestWarnAndNeedsPrefetch(t *testing.T) {
 		{"spec/a.rb", true},
 		{"Sources/a.swift", true},
 		{"lib/a.dart", true},
+		{"src/a.zig", true},
+		{"lib/a.ex", true},
+		{"test/a_test.exs", true},
+		{"src/main/scala/App.scala", true},
+		{"build.sc", true},
+		{"src/test/groovy/AppSpec.groovy", true},
+		{"src/test/java/AppTest.java", true},
+		{"app/src/androidTest/kotlin/UiTest.kt", true},
+		{"mod/test/MillTest.java", true},
+		{"src/main/java/App.java", false},
+		{"app/src/main/kotlin/Main.kt", false},
 		{"src/a.cpp", true},
 		{"src/a.php", false},
 		{"src/shared.inc", true}, // php is cached, cpp is not
@@ -581,6 +593,14 @@ func TestWarnAndNeedsPrefetch(t *testing.T) {
 	cached["cpp"] = true
 	if NeedsPrefetch("src/shared.inc", cached) {
 		t.Error("NeedsPrefetch(.inc) = true when both php and cpp are cached")
+	}
+	cached["zig"] = true
+	cached["elixir"] = true
+	cached["jvm"] = true
+	for _, p := range []string{"src/a.zig", "lib/a.ex", "test/a_test.exs", "src/App.scala", "build.sc", "src/AppSpec.groovy", "src/test/java/AppTest.java", "app/src/androidTest/kotlin/UiTest.kt"} {
+		if NeedsPrefetch(p, cached) {
+			t.Errorf("NeedsPrefetch(%q) = true when its ecosystem is cached", p)
+		}
 	}
 }
 
@@ -700,6 +720,378 @@ func TestCheckOutsideRepo(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, "cache")); err == nil {
 		t.Fatal("nothing must be created in the repo")
+	}
+}
+
+func benchmarkFlushN(b *testing.B, n int) {
+	rs, _ := benchResults(n)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		dir := b.TempDir()
+		c, err := Open(dir)
+		if err != nil {
+			b.Fatal(err)
+		}
+		c.mu.Lock()
+		for k, r := range rs {
+			c.m[k] = r
+			c.dirty[k] = struct{}{}
+		}
+		c.mu.Unlock()
+		b.StartTimer()
+		if err := c.Flush(); err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+		if ws := c.Warnings(); len(ws) != 0 {
+			b.Fatalf("Flush warnings: %v", ws)
+		}
+		_ = c.Close()
+	}
+}
+
+func BenchmarkFlush1k(b *testing.B)  { benchmarkFlushN(b, 1_000) }
+func BenchmarkFlush10k(b *testing.B) { benchmarkFlushN(b, 10_000) }
+
+func TestFlushBatchBoundaries(t *testing.T) {
+	for _, n := range []int{0, 1, batchWriteSize - 1, batchWriteSize, batchWriteSize + 1, batchWriteSize*2 + 1} {
+		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
+			dir := t.TempDir()
+			c, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rs, keys := benchResults(n)
+			c.mu.Lock()
+			for k, r := range rs {
+				c.m[k] = r
+				c.dirty[k] = struct{}{}
+			}
+			c.mu.Unlock()
+			for i := 0; i < n; i++ {
+				c.PutLinkTarget(fmt.Sprintf("oid-%06d", i), fmt.Sprintf("../target/%d", i))
+			}
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if ws := c.Warnings(); len(ws) != 0 {
+				t.Fatalf("warnings: %v", ws)
+			}
+
+			c2, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c2.Close()
+			for _, k := range keys {
+				got, ok := c2.lookup(k, true)
+				if !ok || !reflect.DeepEqual(norm(got), norm(rs[k])) {
+					t.Fatalf("key %s mismatch: ok=%v", k, ok)
+				}
+			}
+			for i := 0; i < n; i++ {
+				oid := fmt.Sprintf("oid-%06d", i)
+				want := fmt.Sprintf("../target/%d", i)
+				if got, ok := c2.LinkTarget(oid); !ok || got != want {
+					t.Fatalf("link %s = (%q, %v), want (%q, true)", oid, got, ok, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDefaultDirWorktreeShared(t *testing.T) {
+	cacheBase := filepath.Join(t.TempDir(), "bgraph-cache")
+	t.Setenv("BGRAPH_CACHE_DIR", cacheBase)
+
+	// 1. Synthetic linked worktree with relative gitdir + CRLF commondir + forward slashes (Windows-safe).
+	root := t.TempDir()
+	mainRepo := filepath.Join(root, "main")
+	wtDir := filepath.Join(root, "wt-rel")
+	wtGitDir := filepath.Join(mainRepo, ".git", "worktrees", "wt-rel")
+	if err := os.MkdirAll(wtGitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: ../main/.git/worktrees/wt-rel\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../..\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainCache, err := DefaultDir(mainRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtCache, err := DefaultDir(wtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mainCache != wtCache {
+		t.Fatalf("linked worktree must share DefaultDir with main repo: main=%s wt=%s", mainCache, wtCache)
+	}
+
+	// 2. Submodule (.git file pointing to gitdir without commondir) must stay distinct from superproject.
+	subMod := filepath.Join(mainRepo, "sub")
+	subGitDir := filepath.Join(mainRepo, ".git", "modules", "sub")
+	if err := os.MkdirAll(subGitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subMod, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subMod, ".git"), []byte("gitdir: ../.git/modules/sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subCache, err := DefaultDir(subMod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subCache == mainCache {
+		t.Fatalf("submodule must not collide with superproject cache: %s", subCache)
+	}
+
+	// 3. Malformed .git file falls back cleanly without error.
+	badRepo := filepath.Join(root, "malformed")
+	if err := os.MkdirAll(badRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badRepo, ".git"), []byte("not-a-gitdir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badCache, err := DefaultDir(badRepo)
+	if err != nil || badCache == mainCache {
+		t.Fatalf("malformed .git fallback failed: dir=%s err=%v", badCache, err)
+	}
+
+	// 4. Bare repo + two worktrees all share the same DefaultDir.
+	bareRepo := filepath.Join(root, "bare.git")
+	for _, name := range []string{"w1", "w2"} {
+		wGit := filepath.Join(bareRepo, "worktrees", name)
+		wDir := filepath.Join(root, name)
+		if err := os.MkdirAll(wGit, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(wDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wDir, ".git"), []byte("gitdir: "+filepath.ToSlash(wGit)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wGit, "commondir"), []byte("../..\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bareCache, err := DefaultDir(bareRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w1Cache, err := DefaultDir(filepath.Join(root, "w1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2Cache, err := DefaultDir(filepath.Join(root, "w2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bareCache != w1Cache || w1Cache != w2Cache {
+		t.Fatalf("bare repo and worktrees must share DefaultDir: bare=%s w1=%s w2=%s", bareCache, w1Cache, w2Cache)
+	}
+
+	// 5. Real `git worktree add` E2E: warm scan written from main checkout hits with 0 reads from linked worktree.
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not in PATH")
+	}
+	gitMain := filepath.Join(root, "git-main")
+	gitWT := filepath.Join(root, "git-wt")
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.MkdirAll(gitMain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(gitMain, "init")
+	if err := os.WriteFile(filepath.Join(gitMain, "app.ts"), []byte("import { x } from './dep';\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(gitMain, "add", "app.ts")
+	runGit(gitMain, "commit", "-m", "init")
+	runGit(gitMain, "worktree", "add", "-b", "wt-branch", gitWT)
+
+	cDirMain, err := DefaultDir(gitMain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cDirWT, err := DefaultDir(gitWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cDirMain != cDirWT {
+		t.Fatalf("real git worktree DefaultDir mismatch: main=%s wt=%s", cDirMain, cDirWT)
+	}
+
+	tr, paths := synthTree(16)
+	cMain, err := Open(cDirMain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cMain.Prefetch(context.Background(), tr, paths, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := cMain.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cWT, err := Open(cDirWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cWT.Close()
+	ct := &countTree{Tree: tr}
+	if err := cWT.Prefetch(context.Background(), ct, paths, 4); err != nil {
+		t.Fatal(err)
+	}
+	if ct.reads.Load() != 0 {
+		t.Fatalf("linked worktree expected 0 reads from shared cache, got %d", ct.reads.Load())
+	}
+}
+
+func TestConcurrentColdOpenFlushAndRebuild(t *testing.T) {
+	dir := t.TempDir()
+	const workers = 6
+	const perWorker = 40
+
+	trees := make([]tree.Tree, workers)
+	pathSets := make([][]string, workers)
+	for w := 0; w < workers; w++ {
+		m := make(map[string]string, perWorker)
+		ps := make([]string, 0, perWorker)
+		for i := 0; i < perWorker; i++ {
+			id := w*1000 + i
+			p := fmt.Sprintf("w%d/f%d.ts", w, id)
+			m[p] = synthFile(id)
+			ps = append(ps, p)
+		}
+		trees[w] = tree.NewMapTree(m)
+		pathSets[w] = ps
+	}
+
+	// Phase A: concurrent cold Open + Prefetch + Flush on empty directory.
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			<-start
+			c, err := Open(dir)
+			if err != nil {
+				t.Errorf("cold Open[%d]: %v", w, err)
+				return
+			}
+			if err := c.Prefetch(context.Background(), trees[w], pathSets[w], 4); err != nil {
+				t.Errorf("cold Prefetch[%d]: %v", w, err)
+			}
+			c.PutLinkTarget(fmt.Sprintf("link-%d", w), fmt.Sprintf("../dst-%d", w))
+			if err := c.Close(); err != nil {
+				t.Errorf("cold Close[%d]: %v", w, err)
+			}
+			if ws := c.Warnings(); len(ws) != 0 {
+				t.Errorf("cold warnings[%d]: %v", w, ws)
+			}
+		}(w)
+	}
+	close(start)
+	wg.Wait()
+
+	// Verify every worker's scans and links are durably stored.
+	verify, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for w := 0; w < workers; w++ {
+		ct := &countTree{Tree: trees[w]}
+		if err := verify.Prefetch(context.Background(), ct, pathSets[w], 4); err != nil {
+			t.Fatal(err)
+		}
+		if ct.reads.Load() != 0 {
+			t.Fatalf("phase A worker %d missed %d cached files", w, ct.reads.Load())
+		}
+		if got, ok := verify.LinkTarget(fmt.Sprintf("link-%d", w)); !ok || got != fmt.Sprintf("../dst-%d", w) {
+			t.Fatalf("phase A link-%d = (%q, %v)", w, got, ok)
+		}
+	}
+	_ = verify.Close()
+
+	// Phase B: force version mismatch and run concurrent Open + Prefetch + Flush rebuilds.
+	rawDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, dbName)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(`UPDATE meta SET v='stale-0' WHERE k='scanner_version'`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	startB := make(chan struct{})
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			<-startB
+			c, err := Open(dir)
+			if err != nil {
+				t.Errorf("rebuild Open[%d]: %v", w, err)
+				return
+			}
+			if err := c.Prefetch(context.Background(), trees[w], pathSets[w], 4); err != nil {
+				t.Errorf("rebuild Prefetch[%d]: %v", w, err)
+			}
+			if err := c.Close(); err != nil {
+				t.Errorf("rebuild Close[%d]: %v", w, err)
+			}
+			if ws := c.Warnings(); len(ws) != 0 {
+				t.Errorf("rebuild warnings[%d]: %v", w, ws)
+			}
+		}(w)
+	}
+	close(startB)
+	wg.Wait()
+
+	// Verify rebuilt store has updated version, preserved links, and all newly flushed keys.
+	after, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer after.Close()
+	var ver string
+	if err := after.db.QueryRow(`SELECT v FROM meta WHERE k='scanner_version'`).Scan(&ver); err != nil || ver != ScannerVersion {
+		t.Fatalf("scanner_version after rebuild = %q, err=%v", ver, err)
+	}
+	for w := 0; w < workers; w++ {
+		if got, ok := after.LinkTarget(fmt.Sprintf("link-%d", w)); !ok || got != fmt.Sprintf("../dst-%d", w) {
+			t.Fatalf("phase B lost preserved link-%d: (%q, %v)", w, got, ok)
+		}
+		ct := &countTree{Tree: trees[w]}
+		if err := after.Prefetch(context.Background(), ct, pathSets[w], 4); err != nil {
+			t.Fatal(err)
+		}
+		if ct.reads.Load() != 0 {
+			t.Fatalf("phase B worker %d missed %d cached files", w, ct.reads.Load())
+		}
 	}
 }
 

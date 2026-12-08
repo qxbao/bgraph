@@ -1,0 +1,19 @@
+{
+ "version": 1,
+ "notes": "Lockfile replay (docs/evaluation.md, \"Lockfile replay\"): `bgraph-eval lock`, CI ecosystem lock-node. The newest `commits` first-parent commits before R that changed a lockfile are replayed; the install command runs in the checkout at P and at C (with <dir>/tools/node_modules/.bin on PATH).",
+ "repos": [
+  {
+   "name": "toss/es-toolkit",
+   "dir": "es-toolkit",
+   "remote": "https://github.com/toss/es-toolkit.git",
+   "r": "4840338762ed6b23220b72315243822ddb8bb01e",
+   "runner": "vitest",
+   "bin": "node_modules/vitest/vitest.mjs",
+   "args": ["run", "--coverage.enabled=false", "--exclude", "**/node_modules/**"],
+   "covers": "yarn 4 (yarn.lock __metadata 8+), one project. The release named by .yarnrc.yml's yarnPath installs with the node-modules linker (the repo uses Plug'n'Play; the oracle runs node_modules/vitest).",
+   "lockfiles": ["yarn.lock"],
+   "commits": 24,
+   "toolchain": {"node": "22", "install": "YARN_NODE_LINKER=node-modules YARN_ENABLE_IMMUTABLE_INSTALLS=true node \"$(sed -n 's/^yarnPath: *//p' .yarnrc.yml)\" install --mode=skip-build"}
+  }
+ ]
+}

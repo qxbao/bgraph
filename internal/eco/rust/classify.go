@@ -128,6 +128,11 @@ func isCargoConfig(p string) bool {
 	return (b == "config" || b == "config.toml") && path.Base(path.Dir(p)) == ".cargo"
 }
 
+// isNextestConfig: .config/nextest.toml.
+func isNextestConfig(p string) bool {
+	return path.Base(p) == "nextest.toml" && path.Base(path.Dir(p)) == ".config"
+}
+
 // ClassifyChange classifies Cargo manifests, Cargo.lock (see classifyLock) and cargo/tool configuration (docs/ecosystems/rust.md, docs/lockfiles.md).
 func (e *Eco) ClassifyChange(p string, base, head tree.Tree, a *eco.Analysis) ([]model.Widening, bool) {
 	b := path.Base(p)
@@ -150,6 +155,10 @@ func (e *Eco) ClassifyChange(p string, base, head tree.Tree, a *eco.Analysis) ([
 		}
 		return []model.Widening{{Tier: model.TierModule, Reason: model.ReasonTestConfig, Path: p, Scope: dir, Eco: Name,
 			Detail: "cargo config changed"}}, true
+	case isNextestConfig(p):
+		dir := path.Dir(path.Dir(p))
+		return []model.Widening{{Tier: model.TierModule, Reason: model.ReasonTestConfig, Path: p, Scope: dir, Eco: Name,
+			Detail: "nextest config changed"}}, true
 	case isHarmlessConfig(b):
 		return nil, true
 	}

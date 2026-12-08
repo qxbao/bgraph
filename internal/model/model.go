@@ -67,6 +67,9 @@ const (
 	ReasonRuleRejected    = "rule_rejected"  // an affects="none" rule matched a file that is a graph node: ignored (warning only, no widening)
 	// ReasonDynamicSkipped (warnings only): the dynamic layer is enabled but did not narrow this selection; Detail says why.
 	ReasonDynamicSkipped = "dynamic_skipped"
+	// ReasonSchemaContractWidened: a polyglot schema/contract spec (.proto, OpenAPI, .graphql, SQL migration)
+	// failed to parse, contained a dynamic/unresolved contract reference, or changed an unmatched contract symbol.
+	ReasonSchemaContractWidened = "schema_contract_widened"
 )
 
 // Widening records one widening. Path is the file that caused it; Scope is the widened scope (package/project directory; empty when Tier=full).
@@ -196,6 +199,39 @@ type ScanResult struct {
 	Elixir *ElixirScan `json:"elixir,omitempty"`
 	// Zig is set by the Zig scanner (.zig files).
 	Zig *ZigScan `json:"zig,omitempty"`
+	// JS is set by the JS/TS scanner when the file contains static import bindings or pure barrel re-exports.
+	JS *JSScan `json:"js,omitempty"`
+}
+
+// JSScan holds JS/TS export-barrel and named-import binding metadata extracted by the JS/TS scanner.
+type JSScan struct {
+	// PureBarrel is true when every top-level statement in the file is a static named re-export
+	// (`export { ... } from '...'` or `export type { ... } from '...'`), with no local executable statements,
+	// no side-effect imports, no `export *`, and no dynamic/require/mock calls.
+	PureBarrel bool `json:"pure_barrel,omitempty"`
+	// ReExports lists every named re-export in a PureBarrel file.
+	ReExports []JSReExport `json:"re_exports,omitempty"`
+	// Bindings lists per-statement static import/re-export binding requests (`import { A, B as C } from '...'`,
+	// `import type { T } from '...'`, `import * as ns from '...'`, side-effect `import '...'`, etc.).
+	Bindings []JSImportBinding `json:"bindings,omitempty"`
+}
+
+// JSReExport is one named re-export specifier inside a pure export barrel (`export { Local as Exported } from 'Spec'`).
+type JSReExport struct {
+	Exported string `json:"exported"`
+	Local    string `json:"local"`
+	Spec     string `json:"spec"`
+	TypeOnly bool   `json:"type_only,omitempty"`
+	Line     int    `json:"line,omitempty"`
+}
+
+// JSImportBinding describes the imported binding names of one static import or re-export statement.
+type JSImportBinding struct {
+	Spec     string   `json:"spec"`
+	Names    []string `json:"names,omitempty"`
+	TypeOnly bool     `json:"type_only,omitempty"`
+	Opaque   bool     `json:"opaque,omitempty"`
+	Line     int      `json:"line,omitempty"`
 }
 
 // JVMScan holds the package declarations, declared type names, path-like string literals and Spock test flag
@@ -311,6 +347,8 @@ const (
 	EdgeMock        EdgeKind = "mock"
 	// EdgeSymlink: From is a path that reads To through a symbolic link (a file link, or a file under a directory link).
 	EdgeSymlink EdgeKind = "symlink"
+	// EdgeContract: From depends on To through a polyglot schema/contract bridge (.proto, OpenAPI, .graphql, SQL).
+	EdgeContract EdgeKind = "contract"
 )
 
 // Provenance is where an edge came from.
@@ -421,8 +459,12 @@ type SelectedTest struct {
 	// in Classes run (none when Classes is empty).
 	ClassFilter bool     `json:"class_filter,omitempty"`
 	Classes     []string `json:"classes,omitempty"`     // binary names of the top-level test classes to run (with ClassFilter)
+	Launcher    string   `json:"launcher,omitempty"`    // resolved runner variant/launcher (e.g. "nextest" for cargo, "uv"/"poetry" for python)
 	RunnerArgs  []string `json:"runner_args,omitempty"` // resolved [runner_args] / Options.RunnerArgs for this unit
 	RunnerEnv   []string `json:"runner_env,omitempty"`  // resolved [runner_env] / Options.RunnerEnv (KEY=VALUE) for this unit
+	// Flaky: durable audit history recorded both pass and fail on an identical git tree (or a runner <flakyFailure>);
+	// the unit is never omitted from selection.
+	Flaky bool `json:"flaky,omitempty"`
 }
 
 // NarrowedTest is a widened unit the dynamic layer removed from the selection (docs/dynamic-layer.md §6).
@@ -433,9 +475,19 @@ type NarrowedTest struct {
 	Reason   string    `json:"reason"`
 }
 
+// CachedTest is a precise test unit elided by the opt-in TASTING verifying-trace result cache.
+type CachedTest struct {
+	Unit        string    `json:"unit"`
+	Fingerprint string    `json:"fingerprint"`
+	Recorded    time.Time `json:"recorded"`
+	DurationMs  int64     `json:"duration_ms,omitempty"`
+	Reason      string    `json:"reason"`
+}
+
 // Selection is the selection result (its JSON form is documented in docs/cli.md).
 type Selection struct {
 	Scope     Tier           `json:"scope"`
+	Order     string         `json:"order,omitempty"`
 	Base      string         `json:"base,omitempty"`
 	Head      string         `json:"head,omitempty"`
 	Changed   []string       `json:"changed"`
@@ -444,6 +496,13 @@ type Selection struct {
 	Warnings  []Widening     `json:"warnings,omitempty"` // do not change the scope (case_mismatch, rule_rejected...)
 	AlwaysRun []string       `json:"always_run,omitempty"`
 	// Narrowed: widened units removed by the dynamic layer (docs/dynamic-layer.md); they are not in Tests.
-	Narrowed   []NarrowedTest `json:"narrowed,omitempty"`
-	IndexStats map[string]int `json:"index_stats,omitempty"`
+	Narrowed []NarrowedTest `json:"narrowed,omitempty"`
+	// NoopFiles: changed source/test files skipped as proven comment/formatting-only semantic no-ops.
+	NoopFiles []string `json:"noop_files,omitempty"`
+	// CachedPassed: precise units elided by the opt-in TASTING verifying-trace result cache; they are not in Tests.
+	CachedPassed []CachedTest   `json:"cached_passed,omitempty"`
+	Notes        []string       `json:"notes,omitempty"`
+	IndexStats   map[string]int `json:"index_stats,omitempty"`
+	// ConfigStripCoverage carries bgraph.toml [options] strip_coverage to runner.Commands without altering JSON output.
+	ConfigStripCoverage bool `json:"-"`
 }

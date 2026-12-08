@@ -1,0 +1,34 @@
+pnpm-workspace.yaml editing ONLY catalog (without updating pnpm-lock.yaml) narrows to workspaces referencing that catalog entry.
+-- base/package.json --
+{"name":"root","private":true,"devDependencies":{"vitest":"^1.0.0"}}
+-- base/pnpm-workspace.yaml --
+packages:
+  - "packages/*"
+catalog:
+  lodash: ^4.17.21
+-- base/packages/a/package.json --
+{"name":"a","dependencies":{"lodash":"catalog:"}}
+-- base/packages/a/test/a.test.ts --
+import _ from 'lodash'
+void _
+-- base/packages/b/package.json --
+{"name":"b","dependencies":{"ms":"^2.0.0"}}
+-- base/packages/b/test/b.test.ts --
+import ms from 'ms'
+void ms
+-- base/pnpm-lock.yaml --
+lockfileVersion: '9.0'
+importers:
+  .: {}
+packages: {}
+snapshots: {}
+-- head/pnpm-workspace.yaml --
+packages:
+  - "packages/*"
+catalog:
+  lodash: ^4.17.22
+-- want --
+notfull
+widen manifest_changed
+select packages/a/test/a.test.ts
+noselect packages/b/test/b.test.ts

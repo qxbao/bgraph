@@ -32,6 +32,8 @@ type Files interface {
 // error).
 func ParseFiles(name, dir string, data []byte, files Files) (*Graph, error) {
 	switch path.Base(name) {
+	case "pnpm-lock.yaml":
+		return ParsePnpmFiles(dir, data, files)
 	case "yarn.lock":
 		return ParseYarn(dir, data, files)
 	case "bun.lock":

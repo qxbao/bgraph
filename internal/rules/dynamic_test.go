@@ -63,7 +63,7 @@ sys_path_only = true
 reason = "r"
 
 [dynamic_layer]
-ecosystems = ["python", "python", "node", "ruby", "php", "go", "rust", "dart"]
+ecosystems = ["python", "python", "node", "ruby", "php", "go", "rust", "dart", "elixir"]
 python = ".venv/Scripts/python.exe"
 node = "tools/node.exe"
 ruby = "C:/Ruby34/bin/ruby.exe"
@@ -72,15 +72,17 @@ go = "tools/go/bin/go"
 cargo = "tools/cargo/bin/cargo"
 dart = "tools/dart/bin/dart"
 flutter = "tools/flutter/bin/flutter"
+elixir = "tools/elixir/bin/elixir"
 trust_native_env = true
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := f.Dynamic; len(d.Ecosystems) != 7 || d.Ecosystems[0] != "python" || d.Ecosystems[1] != "node" || d.Ecosystems[2] != "ruby" ||
+	if d := f.Dynamic; len(d.Ecosystems) != 8 || d.Ecosystems[0] != "python" || d.Ecosystems[1] != "node" || d.Ecosystems[2] != "ruby" ||
 		d.Ecosystems[3] != "php" || d.PHP != "/usr/bin/php8.3" || d.Ecosystems[4] != "go" || d.Go != "tools/go/bin/go" ||
 		d.Ecosystems[5] != "rust" || d.Cargo != "tools/cargo/bin/cargo" ||
 		d.Ecosystems[6] != "dart" || d.Dart != "tools/dart/bin/dart" || d.Flutter != "tools/flutter/bin/flutter" ||
+		d.Ecosystems[7] != "elixir" || d.Elixir != "tools/elixir/bin/elixir" ||
 		d.Python != ".venv/Scripts/python.exe" || d.Node != "tools/node.exe" || d.Ruby != "C:/Ruby34/bin/ruby.exe" || !d.TrustNativeEnv ||
 		len(f.Dynamics) != 1 {
 		t.Fatalf("%+v", f)
@@ -99,6 +101,7 @@ trust_native_env = true
 		"[dynamic_layer]\ncargo = \"cargo \"":       "dynamic_layer.cargo",
 		"[dynamic_layer]\ndart = \"dart \"":         "dynamic_layer.dart",
 		"[dynamic_layer]\nflutter = \" flutter\"":   "dynamic_layer.flutter",
+		"[dynamic_layer]\nelixir = \" elixir\"":     "dynamic_layer.elixir",
 		"[dynamic_layer]\npython = \" python\"":     "python",
 	} {
 		if _, err := Parse("x", []byte(src)); err == nil || !strings.Contains(err.Error(), want) {

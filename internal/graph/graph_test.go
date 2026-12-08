@@ -30,3 +30,40 @@ func TestWalkTainted(t *testing.T) {
 		}
 	}
 }
+
+func TestWalkSkippingAndIncoming(t *testing.T) {
+	g := Build(&eco.Analysis{Edges: []model.Edge{
+		{From: "<golib:p>", To: "p/a.go", Kind: model.EdgeImplicit, Spec: "package file"},
+		{From: "<golib:p>", To: "p/b.go", Kind: model.EdgeImplicit, Spec: "package file"},
+		{From: "<go:reader>", To: "p/a.go", Kind: model.EdgeFixtureData, Spec: "../p/a.go"},
+		{From: "<golib:emb>", To: "p/*.go", Kind: model.EdgePattern, Spec: "//go:embed"},
+		{From: "<golib:q>", To: "<golib:p>", Kind: model.EdgeImport, Spec: "example.com/m/p"},
+	}})
+	if inc := g.Incoming("p/a.go"); len(inc) != 2 {
+		t.Fatalf("Incoming(p/a.go) = %+v, want 2 edges", inc)
+	}
+	skip := map[EdgeKey]bool{
+		{From: "<golib:p>", To: "p/a.go", Kind: model.EdgeImplicit}: true,
+	}
+	reach := g.WalkSkipping([]Seed{{Path: "p/a.go", Reason: "changed"}}, skip)
+	if _, ok := reach["<golib:p>"]; ok {
+		t.Fatalf("skipped edge should not reach <golib:p>: %+v", reach)
+	}
+	if _, ok := reach["<golib:q>"]; ok {
+		t.Fatalf("skipped edge should not reach <golib:q>: %+v", reach)
+	}
+	if _, ok := reach["<go:reader>"]; !ok {
+		t.Fatalf("fixture_data edge must still reach <go:reader>: %+v", reach)
+	}
+	if _, ok := reach["<golib:emb>"]; !ok {
+		t.Fatalf("pattern edge must still reach <golib:emb>: %+v", reach)
+	}
+	// A second non-skipped file in the same package still reaches <golib:p> and <golib:q>.
+	reachBoth := g.WalkSkipping([]Seed{
+		{Path: "p/a.go", Reason: "changed"},
+		{Path: "p/b.go", Reason: "changed"},
+	}, skip)
+	if _, ok := reachBoth["<golib:q>"]; !ok {
+		t.Fatalf("non-skipped p/b.go must still reach <golib:q>: %+v", reachBoth)
+	}
+}

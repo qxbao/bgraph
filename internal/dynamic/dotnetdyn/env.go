@@ -60,11 +60,25 @@ func SDK(ctx context.Context, root string, env []string) ([]string, error) {
 		}
 		for _, l := range strings.Split(strings.ReplaceAll(string(bytes.TrimSpace(b)), "\r\n", "\n"), "\n") {
 			if l = strings.TrimSpace(l); l != "" {
+				if args[0] == "--list-runtimes" {
+					l = NormalizeRuntimeLine(l)
+				}
 				out = append(out, args[0]+" "+l)
 			}
 		}
 	}
 	return out, nil
+}
+
+// NormalizeRuntimeLine strips the host-specific bracketed install path suffix from a `dotnet --list-runtimes` line
+// (e.g. "Microsoft.NETCore.App 8.0.10 [/usr/share/dotnet/shared/Microsoft.NETCore.App]" -> "Microsoft.NETCore.App 8.0.10")
+// so fingerprints stay portable across CI runners and developer machines with identical SDK/runtime versions.
+func NormalizeRuntimeLine(line string) string {
+	line = strings.TrimSpace(line)
+	if idx := strings.LastIndex(line, " ["); idx > 0 && strings.HasSuffix(line, "]") {
+		return strings.TrimSpace(line[:idx])
+	}
+	return line
 }
 
 // Fingerprint is the .NET environment fingerprint: the collector, OS and architecture, the SDK and runtimes (SDK), the extra

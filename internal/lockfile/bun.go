@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // bunVersions are the bun.lock lockfileVersion values whose closures passed the differential check against bun.
@@ -58,6 +61,22 @@ func ParseBun(dir string, data []byte, files Files) (*Graph, error) {
 		}
 	}
 	g.Extra = canonMap(extra)
+	scriptsKnown := bunfigAllowsStaticScripts(dir, files)
+	var trustedPats []string
+	if raw, ok := top["trustedDependencies"]; ok && raw != nil {
+		if arr, ok := raw.([]any); ok {
+			for _, el := range arr {
+				if s, ok := el.(string); ok && s != "" {
+					trustedPats = append(trustedPats, s)
+				} else {
+					scriptsKnown = false
+				}
+			}
+		} else {
+			scriptsKnown = false
+		}
+	}
+	platformPkg := map[string]bool{}
 	if pd, ok := top["patchedDependencies"].(map[string]any); ok {
 		g.Patches = canonMap(pd)
 	} else if top["patchedDependencies"] != nil {
@@ -230,6 +249,9 @@ func ParseBun(dir string, data []byte, files Files) (*Graph, error) {
 		// A registry package is [ident, registry, info, integrity]; folders, links, tarballs and git have other shapes.
 		n.Local = len(arr) != 4 || strings.Contains(ref, ":")
 		if info != nil {
+			if info["os"] != nil || info["cpu"] != nil {
+				platformPkg[id] = true
+			}
 			if pd, ok := info["peerDependencies"].(map[string]any); ok && len(pd) > 0 {
 				n.Peer = true
 			}
@@ -245,6 +267,27 @@ func ParseBun(dir string, data []byte, files Files) (*Graph, error) {
 		}
 		return id
 	}
+	var pkgTrusted []string
+	visitedRoot := false
+	readTrusted := func(man map[string]json.RawMessage) {
+		raw, ok := man["trustedDependencies"]
+		if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return
+		}
+		var list []string
+		if err := json.Unmarshal(raw, &list); err != nil {
+			scriptsKnown = false
+			return
+		}
+		for _, s := range list {
+			if s == "" {
+				scriptsKnown = false
+				return
+			}
+			trustedPats = append(trustedPats, s)
+			pkgTrusted = append(pkgTrusted, s)
+		}
+	}
 	for _, k := range wsKeys {
 		w := wss[k].(map[string]any)
 		wk := k
@@ -252,6 +295,9 @@ func ParseBun(dir string, data []byte, files Files) (*Graph, error) {
 			wk = "."
 		}
 		rel, _ := join(dir, wk)
+		if rel == dir {
+			visitedRoot = true
+		}
 		var segs []string
 		if name, _ := w["name"].(string); name != "" && k != "" {
 			segs = bunSegments(name)
@@ -271,6 +317,7 @@ func ParseBun(dir string, data []byte, files Files) (*Graph, error) {
 		if err := json.Unmarshal(b, &man); err != nil {
 			return nil, fmt.Errorf("bun.lock: workspace %s: package.json: %v", rel, err)
 		}
+		readTrusted(man)
 		for _, s := range []string{"dependencies", "devDependencies", "optionalDependencies", "peerDependencies"} {
 			var d map[string]any
 			if raw, ok := man[s]; ok && json.Unmarshal(raw, &d) != nil {
@@ -296,8 +343,39 @@ func ParseBun(dir string, data []byte, files Files) (*Graph, error) {
 			}
 		}
 	}
+	if !visitedRoot {
+		if b, err := files.Read(path.Join(dir, "package.json")); err == nil {
+			var man map[string]json.RawMessage
+			if err := json.Unmarshal(b, &man); err == nil {
+				readTrusted(man)
+			} else {
+				scriptsKnown = false
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			scriptsKnown = false
+		}
+	}
 	if perr != nil {
 		return nil, perr
+	}
+	if len(pkgTrusted) > 0 {
+		slices.Sort(pkgTrusted)
+		pkgTrusted = slices.Compact(pkgTrusted)
+		g.Extra["<bun package.json trustedDependencies>"] = canon(pkgTrusted)
+	}
+	if scriptsKnown {
+		g.ScriptsKnown = true
+		slices.Sort(trustedPats)
+		trustedPats = slices.Compact(trustedPats)
+		pol := pnpmBuildPolicy{known: true, allowed: trustedPats}
+		for id, n := range g.Nodes {
+			if n.Project != "" {
+				continue
+			}
+			n.Scripts = n.Local || platformPkg[id] ||
+				pol.allowsBuild(n.Package, n.Name, n.Version) ||
+				bunDefaultTrusted(n.Package) || bunDefaultTrusted(n.Name)
+		}
 	}
 	return g, nil
 }
@@ -367,4 +445,78 @@ func jsoncToJSON(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("unterminated string")
 	}
 	return out, nil
+}
+
+// bunfigAllowsStaticScripts reports whether bunfig.toml (if present at dir) leaves Bun's default-deny
+// lifecycle-script trust model intact (fail-closed on unreadable/invalid bunfig.toml or unknown [install] keys).
+func bunfigAllowsStaticScripts(dir string, files Files) bool {
+	b, err := files.Read(path.Join(dir, "bunfig.toml"))
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	var doc map[string]any
+	if err := toml.Unmarshal(b, &doc); err != nil {
+		return false
+	}
+	inst, ok := doc["install"]
+	if !ok || inst == nil {
+		return true
+	}
+	m, ok := inst.(map[string]any)
+	if !ok {
+		return false
+	}
+	for k := range m {
+		switch k {
+		case "lockfile", "saveTextLockfile", "frozenLockfile", "cache", "registry", "scopes",
+			"exact", "production", "optional", "dev", "peer", "linker", "dryRun", "minimumReleaseAge":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// bunDefaultTrustedNames and bunDefaultTrustedPrefixes cover packages in Bun's built-in default trusted
+// dependencies list (plus common native-addon/lifecycle-script scopes) that Bun allows to run lifecycle
+// scripts even when omitted from package.json trustedDependencies.
+var bunDefaultTrustedNames = map[string]bool{
+	"argon2": true, "aws-cdk": true, "bcrypt": true, "better-sqlite3": true, "biome": true,
+	"bufferutil": true, "canvas": true, "canvas-prebuilt": true, "chromedriver": true, "classic-level": true,
+	"cloudflared": true, "core-js": true, "core-js-pure": true, "cpu-features": true, "cypress": true,
+	"dd-trace": true, "deasync": true, "dtrace-provider": true, "duckdb": true, "edgedb": true,
+	"electron": true, "es5-ext": true, "esbuild": true, "esbuild-register": true, "ffmpeg-static": true,
+	"ffprobe-static": true, "fibers": true, "firebase-tools": true, "fsevents": true, "geckodriver": true,
+	"gl": true, "grpc": true, "husky": true, "ibm_db": true, "isolated-vm": true, "keccak": true,
+	"keytar": true, "lefthook": true, "leveldown": true, "libsql": true, "lightningcss": true,
+	"lmdb": true, "miniflare": true, "msgpackr-extract": true, "msw": true, "mysql2": true,
+	"netlify-cli": true, "ngrok": true, "node-canvas": true, "node-gyp": true, "node-hid": true,
+	"node-pre-gyp": true, "node-sass": true, "nx": true, "odbc": true, "onnxruntime-node": true,
+	"open": true, "oracledb": true, "oxc-resolver": true, "oxlint": true, "patch-package": true,
+	"pdf2pic": true, "pg-native": true, "playwright": true, "playwright-bdd": true,
+	"playwright-chromium": true, "playwright-core": true, "playwright-firefox": true, "playwright-webkit": true,
+	"prebuild-install": true, "prisma": true, "protobufjs": true, "puppeteer": true, "puppeteer-core": true,
+	"puppeteer-extra": true, "re2": true, "robotjs": true, "rolldown": true, "sass-embedded": true,
+	"secp256k1": true, "selenium-webdriver": true, "sentry-cli": true, "serialport": true, "sharp": true,
+	"simple-git-hooks": true, "skia-canvas": true, "sodium-native": true, "sqlite": true, "sqlite3": true,
+	"ssh2": true, "supabase": true, "tensorflow": true, "tree-sitter": true, "turbo": true,
+	"unrs-resolver": true, "usb": true, "utf-8-validate": true, "vercel": true, "web-tree-sitter": true,
+	"workerd": true, "wrangler": true, "zeromq": true,
+}
+
+var bunDefaultTrustedPrefixes = []string{
+	"@biomejs/", "@esbuild/", "@grpc/", "@img/", "@libsql/", "@mapbox/node-pre-gyp",
+	"@napi-rs/", "@nx/", "@parcel/watcher", "@prisma/", "@sentry/", "@swc/", "@tensorflow/",
+}
+
+func bunDefaultTrusted(name string) bool {
+	if bunDefaultTrustedNames[name] {
+		return true
+	}
+	for _, p := range bunDefaultTrustedPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }

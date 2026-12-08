@@ -1,0 +1,70 @@
+Editing a method body is strictly refused (interface satisfaction hides callers): all downstream importers are selected.
+-- base/go.mod --
+module example.com/m
+
+go 1.25
+-- base/pkg/util/util.go --
+package util
+
+type Item struct{}
+
+func (Item) String() string {
+	return "v1"
+}
+
+func HelperB() int {
+	return 20
+}
+-- base/pkg/util/util_test.go --
+package util
+
+import "testing"
+
+func TestUtil(t *testing.T) {}
+-- base/pkg/b/b.go --
+package b
+
+import (
+	"fmt"
+	"example.com/m/pkg/util"
+)
+
+func UseB() string {
+	var it util.Item
+	return fmt.Sprint(it)
+}
+-- base/pkg/b/b_test.go --
+package b
+
+import "testing"
+
+func TestB(t *testing.T) {}
+-- base/pkg/c/c.go --
+package c
+
+import "example.com/m/pkg/util"
+
+func UseC() int { return util.HelperB() }
+-- base/pkg/c/c_test.go --
+package c
+
+import "testing"
+
+func TestC(t *testing.T) {}
+-- head/pkg/util/util.go --
+package util
+
+type Item struct{}
+
+func (Item) String() string {
+	return "v2"
+}
+
+func HelperB() int {
+	return 20
+}
+-- want --
+select go:pkg/util
+select go:pkg/b
+select go:pkg/c
+scope graph

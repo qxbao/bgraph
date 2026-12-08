@@ -14,8 +14,7 @@ import (
 // DefaultBase picks the default base for the CLI: the merge-base of HEAD with origin/HEAD, then origin/main, main, master.
 // Returns an error if no ref is usable (the caller should pass an empty Base → Select returns full/no_base, or report the error).
 func (ix *Index) DefaultBase(ctx context.Context) (string, error) {
-	base, _, err := ix.defaultBaseWithRef(ctx)
-	return base, err
+	return ix.memo.defaultBase(ctx, ix.repo)
 }
 
 // defaultBaseWithRef is DefaultBase with the ref it was taken from (`bgraph doctor` reports it).
@@ -92,7 +91,7 @@ func (ix *Index) AnalyzeRev(ctx context.Context, rev string) (AnalysisStats, err
 	start := time.Now()
 	var st AnalysisStats
 	if rev != "" {
-		oid, err := ix.repo.RevParse(ctx, rev)
+		oid, err := ix.memo.revParse(ctx, ix.repo, rev)
 		if err != nil {
 			return st, err
 		}

@@ -1,0 +1,73 @@
+L2 with bun.lock narrows a pure JS (non-trusted) dependency bump to only tests importing it.
+-- base/bgraph.toml --
+[lockfile]
+level = "L2"
+-- base/package.json --
+{"name":"root","private":true,"workspaces":["packages/*"],"devDependencies":{"vitest":"^1.0.0"}}
+-- base/packages/a/package.json --
+{"name":"@x/a","dependencies":{"lodash":"^4.17.21"}}
+-- base/packages/a/src/use_lodash.ts --
+import _ from 'lodash'
+export const id = (x: number) => _.identity(x)
+-- base/packages/a/test/lodash.test.ts --
+import { id } from '../src/use_lodash'
+void id
+-- base/packages/a/test/plain.test.ts --
+export const ok = true
+-- base/packages/b/package.json --
+{"name":"@x/b","dependencies":{"ms":"^2.1.3"}}
+-- base/packages/b/test/b.test.ts --
+import ms from 'ms'
+void ms
+-- base/bun.lock --
+{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "root",
+      "devDependencies": { "vitest": "^1.0.0" }
+    },
+    "packages/a": {
+      "name": "@x/a",
+      "dependencies": { "lodash": "^4.17.21" }
+    },
+    "packages/b": {
+      "name": "@x/b",
+      "dependencies": { "ms": "^2.1.3" }
+    }
+  },
+  "packages": {
+    "lodash": ["lodash@4.17.21", "", {}, "sha512-lodash21"],
+    "ms": ["ms@2.1.3", "", {}, "sha512-ms213"],
+    "vitest": ["vitest@1.0.0", "", {}, "sha512-vitest1"]
+  }
+}
+-- head/bun.lock --
+{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "root",
+      "devDependencies": { "vitest": "^1.0.0" }
+    },
+    "packages/a": {
+      "name": "@x/a",
+      "dependencies": { "lodash": "^4.17.21" }
+    },
+    "packages/b": {
+      "name": "@x/b",
+      "dependencies": { "ms": "^2.1.3" }
+    }
+  },
+  "packages": {
+    "lodash": ["lodash@4.17.22", "", {}, "sha512-lodash22"],
+    "ms": ["ms@2.1.3", "", {}, "sha512-ms213"],
+    "vitest": ["vitest@1.0.0", "", {}, "sha512-vitest1"]
+  }
+}
+-- want --
+notfull
+widen lock_changed
+select packages/a/test/lodash.test.ts
+noselect packages/a/test/plain.test.ts
+noselect packages/b/test/b.test.ts

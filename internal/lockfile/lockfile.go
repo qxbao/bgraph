@@ -3,7 +3,8 @@
 //
 // Supported formats: pnpm-lock.yaml (lockfile versions 6.x and 9.0), package-lock.json (lockfileVersion 2 and 3, the
 // "packages" section), Cargo.lock (version 3 and 4), uv.lock (version 1), poetry.lock (lock-version 1.x and 2.x),
-// yarn.lock (v1 and Berry; see ParseFiles) and bun.lock (text).
+// yarn.lock (v1 and Berry; see ParseFiles), bun.lock (text), Gemfile.lock / gems.locked, packages.lock.json (NuGet v1/v2),
+// and mix.lock (Elixir Hex/Git).
 // Anything else, or a file that does not parse, is an error: the caller stays at level L0.
 //
 // A graph has one node per installed package and one node per project (workspace member). The closure of a project is
@@ -91,7 +92,8 @@ func MissingID(name string) string { return "<missing:" + name + ">" }
 
 // Parse reads a lockfile by its base name. dir is the repo-relative directory of the lockfile.
 func Parse(name, dir string, data []byte) (*Graph, error) {
-	switch path.Base(name) {
+	base := path.Base(name)
+	switch base {
 	case "pnpm-lock.yaml":
 		return ParsePnpm(dir, data)
 	case "package-lock.json", "npm-shrinkwrap.json":
@@ -104,17 +106,31 @@ func Parse(name, dir string, data []byte) (*Graph, error) {
 		return ParsePoetry(dir, data)
 	case "yarn.lock", "bun.lock":
 		return ParseFiles(name, dir, data, nil)
+	case "Gemfile.lock", "gems.locked":
+		return ParseGemfile(dir, data)
+	case "mix.lock":
+		return ParseMix(dir, data)
+	}
+	if isNuGetLockName(base) {
+		return ParseNuGet(dir, data)
 	}
 	return nil, fmt.Errorf("unsupported lockfile %s", name)
 }
 
 // Supported reports whether Parse handles the lockfile base name.
 func Supported(name string) bool {
-	switch path.Base(name) {
-	case "pnpm-lock.yaml", "package-lock.json", "npm-shrinkwrap.json", "Cargo.lock", "uv.lock", "poetry.lock", "yarn.lock", "bun.lock":
+	base := path.Base(name)
+	switch base {
+	case "pnpm-lock.yaml", "package-lock.json", "npm-shrinkwrap.json", "Cargo.lock", "uv.lock", "poetry.lock", "yarn.lock", "bun.lock",
+		"Gemfile.lock", "gems.locked", "mix.lock":
 		return true
 	}
-	return false
+	return isNuGetLockName(base)
+}
+
+func isNuGetLockName(base string) bool {
+	l := strings.ToLower(base)
+	return l == "packages.lock.json" || strings.HasSuffix(l, ".packages.lock.json")
 }
 
 func (g *Graph) ident(id string) string {

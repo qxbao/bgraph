@@ -1,0 +1,94 @@
+Gemfile.lock L1 narrows a PATH engine transitive gem bump to that engine and root, skipping independent sibling engines.
+-- base/Gemfile --
+source "https://rubygems.org"
+gem "rack", "~> 3.0"
+gem "billing", path: "engines/billing"
+gem "reporting", path: "engines/reporting"
+-- base/spec/root_spec.rb --
+x = 1
+-- base/engines/billing/billing.gemspec --
+Gem::Specification.new do |s|
+  s.name = "billing"
+  s.version = "0.1.0"
+  s.add_dependency "money"
+end
+-- base/engines/billing/spec/billing_spec.rb --
+x = 1
+-- base/engines/reporting/reporting.gemspec --
+Gem::Specification.new do |s|
+  s.name = "reporting"
+  s.version = "0.1.0"
+  s.add_dependency "csv"
+end
+-- base/engines/reporting/spec/reporting_spec.rb --
+x = 1
+-- base/Gemfile.lock --
+PATH
+  remote: engines/billing
+  specs:
+    billing (0.1.0)
+      money (~> 6.16)
+
+PATH
+  remote: engines/reporting
+  specs:
+    reporting (0.1.0)
+      csv (~> 3.2)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    csv (3.2.8)
+    i18n (1.14.1)
+    money (6.16.0)
+      i18n (>= 0.6.4)
+    rack (3.0.9)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  billing!
+  rack (~> 3.0)
+  reporting!
+
+BUNDLED WITH
+   2.5.6
+-- head/Gemfile.lock --
+PATH
+  remote: engines/billing
+  specs:
+    billing (0.1.0)
+      money (~> 6.16)
+
+PATH
+  remote: engines/reporting
+  specs:
+    reporting (0.1.0)
+      csv (~> 3.2)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    csv (3.2.8)
+    i18n (1.14.5)
+    money (6.16.0)
+      i18n (>= 0.6.4)
+    rack (3.0.9)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  billing!
+  rack (~> 3.0)
+  reporting!
+
+BUNDLED WITH
+   2.5.6
+-- want --
+notfull
+widen lock_changed
+select spec/root_spec.rb
+select engines/billing/spec/billing_spec.rb
+noselect engines/reporting/spec/reporting_spec.rb

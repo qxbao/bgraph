@@ -138,7 +138,8 @@ containing `.scala` or `.groovy` sources stay whole under narrowing so ScalaTest
 | Root/shared POM: only `<version>` / `<parent><version>` or comments/formatting | No widening |
 | Root/shared POM: any other change, profile `<modules>`, or remote parent change | `manifest_changed`, reactor or mid-level POM scope |
 | Gradle settings script or root build script | `manifest_changed`, Gradle build scope |
-| Gradle `buildSrc/`, `build-logic/`, wrapper, `gradle.properties`, version catalogs | `global_input`, Gradle build scope |
+| Gradle `buildSrc/`, `build-logic/`, wrapper, `gradle.properties` | `global_input`, Gradle build scope |
+| Gradle version catalogs (`gradle/libs.versions.toml`, statically mapped `*.versions.toml`) | Structural alias diff (`[versions]`/`[libraries]`/`[bundles]`/`[plugins]`): `manifest_changed` on referencing subprojects + `project()` dependents; unused/comment-only edits select nothing; `buildSrc`/`build-logic`, `versionCatalogs.named`, dynamic/bare access, or parse errors fail closed to `global_input` (Gradle build scope) |
 | Root `build.sbt`, `project/plugins.sbt`, `project/*.sbt`, `project/*.scala`: comment/whitespace only | No widening |
 | Root `build.sbt`, `project/plugins.sbt`, `project/*.sbt`, `project/*.scala`: any token change | `manifest_changed` (`Eco = jvm`), sbt build scope |
 | `project/build.properties`, `.sbtopts`, `.jvmopts` | `global_input` (`Eco = jvm`), sbt build scope |

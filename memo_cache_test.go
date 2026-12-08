@@ -53,9 +53,9 @@ func TestMemoEmptyMarkersMakeEveryEcoCached(t *testing.T) {
 	if len(cached) != len(ecos) {
 		t.Fatalf("cached ecosystems after reload = %d of %d: %v", len(cached), len(ecos), cached)
 	}
-	// Only the go analysis takes a .gob; the other ecosystems are zero-byte markers.
-	if gobs := gobFiles(t, stateDir); len(gobs) != 2 {
-		t.Fatalf("expected 2 go snapshots, got %v", gobs)
+	// Only the go analysis takes a .bgs snapshot; the other ecosystems are zero-byte markers.
+	if snaps := snapshotFiles(t, stateDir); len(snaps) != 2 {
+		t.Fatalf("expected 2 go snapshots, got %v", snaps)
 	}
 	for _, e := range ecos {
 		if e.Name() == "go" {
@@ -207,19 +207,21 @@ func exists(file string) bool { _, err := os.Stat(file); return err == nil }
 func TestPruneSnapshotsBytesMarkersAndTemps(t *testing.T) {
 	dir := t.TempDir()
 	f := func(n string) string { return filepath.Join(dir, n) }
-	writeAged(t, f("new.gob"), 100, 1*time.Minute)
-	writeAged(t, f("mid.gob"), 100, 2*time.Minute)
-	writeAged(t, f("old.gob"), 100, 3*time.Minute)
+	writeAged(t, f("new.bgs"), 100, 1*time.Minute)
+	writeAged(t, f("mid.bgs"), 100, 2*time.Minute)
+	writeAged(t, f("old.bgs"), 100, 3*time.Minute)
+	writeAged(t, f("legacy.gob"), 100, 1*time.Minute)
 	writeAged(t, f("a.empty"), 0, 1*time.Minute)
 	writeAged(t, f("b.empty"), 0, 2*time.Minute)
-	writeAged(t, f("tmp-stale.gob"), 100, 2*staleTempAge)
-	writeAged(t, f("tmp-live.gob"), 100, time.Second)
+	writeAged(t, f("tmp-stale.bgs"), 100, 2*staleTempAge)
+	writeAged(t, f("tmp-live.bgs"), 100, time.Second)
 
 	pruneSnapshotsBounded(dir, 2, 250, 1)
 	for name, want := range map[string]bool{
-		"new.gob": true, "mid.gob": true, "old.gob": false, // count limit 2 (and 300 bytes > 250)
-		"a.empty": true, "b.empty": false, // marker limit 1
-		"tmp-stale.gob": false, "tmp-live.gob": true, // an in-progress write is never removed nor counted
+		"new.bgs": true, "mid.bgs": true, "old.bgs": false, // count limit 2 (and 300 bytes > 250)
+		"legacy.gob": false,                  // legacy .gob snapshots are removed
+		"a.empty":    true, "b.empty": false, // marker limit 1
+		"tmp-stale.bgs": false, "tmp-live.bgs": true, // an in-progress write is never removed nor counted
 	} {
 		if exists(f(name)) != want {
 			t.Errorf("%s: exists=%v, want %v", name, !want, want)
@@ -228,7 +230,7 @@ func TestPruneSnapshotsBytesMarkersAndTemps(t *testing.T) {
 
 	// Byte cap below one snapshot: the newest one is kept anyway.
 	pruneSnapshotsBounded(dir, 10, 50, 10)
-	if !exists(f("new.gob")) || exists(f("mid.gob")) {
-		t.Errorf("byte cap: want only new.gob kept (new=%v mid=%v)", exists(f("new.gob")), exists(f("mid.gob")))
+	if !exists(f("new.bgs")) || exists(f("mid.bgs")) {
+		t.Errorf("byte cap: want only new.bgs kept (new=%v mid=%v)", exists(f("new.bgs")), exists(f("mid.bgs")))
 	}
 }

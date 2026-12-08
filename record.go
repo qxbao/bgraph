@@ -10,12 +10,14 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/qxbao/bgraph/internal/dynamic"
 	"github.com/qxbao/bgraph/internal/dynamic/dartdyn"
 	"github.com/qxbao/bgraph/internal/dynamic/dotnetdyn"
+	"github.com/qxbao/bgraph/internal/dynamic/elixirdyn"
 	"github.com/qxbao/bgraph/internal/dynamic/godyn"
 	"github.com/qxbao/bgraph/internal/dynamic/nodedyn"
 	"github.com/qxbao/bgraph/internal/dynamic/phpdyn"
@@ -38,7 +40,7 @@ type DynamicRecord = dynamic.Record
 
 // RecordOptions configures Index.Record.
 type RecordOptions struct {
-	// Eco: the ecosystem to record ("python", "node", "jvm", "dotnet", "ruby", "php", "go", "rust" or "dart"). Empty: the ecosystems of bgraph.toml [dynamic_layer] ecosystems when
+	// Eco: the ecosystem to record ("python", "node", "jvm", "dotnet", "ruby", "php", "go", "rust", "dart" or "elixir"). Empty: the ecosystems of bgraph.toml [dynamic_layer] ecosystems when
 	// set, otherwise every ecosystem with a dynamic layer that has test units.
 	Eco        string
 	Units      string        // glob on unit IDs (test files); empty: every unit
@@ -56,13 +58,17 @@ type RecordOptions struct {
 	BuildArgs []string
 	// KeepLogs keeps the JVM collector logs (for debugging; they are removed by default).
 	KeepLogs bool
-	// Resume (Python, Node, Ruby, PHP, Go, Rust): do not run again the units whose stored record (in the state directory, or
-	// Out) is still current at the recorded tree: same environment and collector, passed, dependencies unchanged; for Python,
-	// Node, Ruby and PHP also the same Env and a recorded tree with exactly the file paths of the working tree (a file added
-	// since could be picked up by a new run; Go and Rust check the source files of the recorded package directories and put
-	// Env in their environment fingerprint). Their records stay as they are. With a recording cancelled midway (whose
-	// finished records are stored), the next Resume run only runs what is left.
+	// Resume (Python, Node, Ruby, PHP, Go, Rust, Dart, Elixir): do not run again the units or test functions whose stored
+	// record (in the state directory, or Out) is still current at the recorded tree: same environment and collector, passed,
+	// dependencies unchanged; for Python, Node, Ruby and PHP also the same Env and a recorded tree with exactly the file
+	// paths of the working tree (a file added since could be picked up by a new run; Go and Rust check the source files of
+	// the recorded package directories and put Env in their environment fingerprint). Their records stay as they are. With a
+	// recording cancelled midway (whose finished records are stored), the next Resume run only runs what is left.
 	Resume bool
+	// ShardIndex and ShardTotal partition candidate test units deterministically across parallel CI recorders (1-based: 1 <= ShardIndex <= ShardTotal;
+	// both 0 means no sharding). Every matching unit belongs to exactly one shard.
+	ShardIndex int
+	ShardTotal int
 	// Progress is called after each unit.
 	Progress func(done, total int, rec DynamicRecord, elapsed time.Duration, tail string)
 
@@ -111,6 +117,10 @@ func (ix *Index) recordUnits(an *analyzed) ([]pydyn.Unit, []string) {
 	for _, u := range selector.DedupUnits(units) {
 		if u.Whole {
 			skipped = append(skipped, u.ID+": whole-project unit (test files unknown)")
+			continue
+		}
+		if u.Runner == python.RunnerUnittest {
+			skipped = append(skipped, u.ID+": stdlib unittest runner (not recorded by pytest collector)")
 			continue
 		}
 		if !an.Tree.Has(u.ID) {
@@ -164,6 +174,9 @@ func (ix *Index) nodeRecordUnits(an *analyzed) ([]nodedyn.Unit, []string) {
 			continue
 		case u.Runner == "playwright":
 			skipped = append(skipped, u.ID+": browser runner (playwright)")
+			continue
+		case u.Runner == "bun":
+			skipped = append(skipped, u.ID+": bun runtime runner (bun)")
 			continue
 		}
 		nu := nodedyn.Unit{ID: u.ID, Project: u.Project, Runner: u.Runner, Files: u.Files}
@@ -243,6 +256,11 @@ func (ix *Index) Record(ctx context.Context, opt RecordOptions) (RecordSummary, 
 	if err != nil {
 		return sum, err
 	}
+	if opt.ShardIndex != 0 || opt.ShardTotal != 0 {
+		if opt.ShardTotal < 1 || opt.ShardIndex < 1 || opt.ShardIndex > opt.ShardTotal {
+			return sum, fmt.Errorf("invalid shard %d/%d (want 1 <= index <= total)", opt.ShardIndex, opt.ShardTotal)
+		}
+	}
 	keep := func(string) bool { return true }
 	if opt.Units != "" {
 		pat, err := glob.Compile(opt.Units)
@@ -260,15 +278,33 @@ func (ix *Index) Record(ctx context.Context, opt RecordOptions) (RecordSummary, 
 	stores := map[string][]dynamic.Record{}
 	runEnv, paths := opt.callerEnvKey(), pathsKey(wt)
 	var all []dynamic.Record
+	totalMatched := 0
 	// stopped: ctx was cancelled or an ecosystem failed; the records made so far are stored and the error is returned (a
 	// cancelled ecosystem may hand back the records of the units that finished; a failed one hands back none).
 	var stopped error
 	var unavailable error // the first ecosystem skipped for its toolchain (not requested)
 	for _, e := range ecos {
+		ecoKeep := keep
+		if opt.ShardTotal > 0 {
+			var ids []string
+			for _, a := range an.Analyses {
+				for _, u := range a.Tests {
+					if u.Eco == e && !u.Whole && keep(u.ID) {
+						ids = append(ids, u.ID)
+					}
+				}
+			}
+			totalMatched += len(ids)
+			selected := ShardUnits(ids, opt.ShardIndex, opt.ShardTotal)
+			if len(selected) == 0 {
+				continue
+			}
+			ecoKeep = func(id string) bool { return keep(id) && selected[id] }
+		}
 		var recs []dynamic.Record
 		var skipped []string
 		reused := sum.Reused
-		recs, skipped, err = ix.recordWithRunners(ctx, e, opt, rf, an, wt, head, now, keep, &sum)
+		recs, skipped, err = ix.recordWithRunners(ctx, e, opt, rf, an, wt, head, now, ecoKeep, &sum)
 		sum.Skipped = append(sum.Skipped, skipped...)
 		if err != nil && ctx.Err() == nil {
 			if !requested && errors.Is(err, errEcoUnavailable) {
@@ -300,6 +336,20 @@ func (ix *Index) Record(ctx context.Context, opt RecordOptions) (RecordSummary, 
 		return sum, stopped
 	}
 	if stopped == nil && sum.Units == 0 && sum.Reused == 0 {
+		if opt.ShardTotal > 0 && totalMatched > 0 {
+			if opt.Out != "" {
+				sum.Store = opt.Out
+				var old []dynamic.Record
+				if opt.Resume {
+					old, _ = dynamic.Load(opt.Out)
+				}
+				if serr := dynamic.Save(opt.Out, dynamic.Merge(old, nil)); serr != nil {
+					return sum, serr
+				}
+			}
+			sum.Elapsed = time.Since(t0)
+			return sum, nil
+		}
 		if unavailable != nil {
 			return sum, unavailable // nothing else was recorded: the skip is the answer
 		}
@@ -595,12 +645,77 @@ func reasonKey(why string) string {
 		"missing coverage canary for ", "missing test suite canary for ", "empty LCOV coverage report for ",
 		"non-VM test platform ", "uncertain scan of ", "escaped import URI (unobserved by Dart VM coverage): ",
 		"reads sources or goldens through package:", "coverage:ignore markers hide lines from coverage: ", "prepare package ",
-		"cannot read dependency ", "missing coverage report ", "malformed LCOV ", "parse VM coverage JSON", "malformed VM coverage "} {
+		"cannot read dependency ", "missing coverage report ", "malformed LCOV ", "parse VM coverage JSON", "malformed VM coverage ",
+		"unverified external package ",
+		"uses unobserved I/O (", "uses unobserved native/port I/O (", "uses dynamic code loading (", "uses dynamic code/priv loading (",
+		"opened external port or OS command: ", "unmapped BEAM module ", "loaded untracked repository file ",
+		"malformed coverage entry for ", "mix compile failed: "} {
 		if strings.HasPrefix(why, pre) {
 			return strings.TrimSpace(pre)
 		}
 	}
 	return why
+}
+
+// ParseShard parses a 1-based shard specification "I/N" (empty string -> 0, 0, nil).
+func ParseShard(spec string) (index, total int, err error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return 0, 0, nil
+	}
+	a, b, ok := strings.Cut(spec, "/")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid --shard %q (want I/N, e.g. 1/4)", spec)
+	}
+	index, err1 := strconv.Atoi(strings.TrimSpace(a))
+	total, err2 := strconv.Atoi(strings.TrimSpace(b))
+	if err1 != nil || err2 != nil || total < 1 || index < 1 || index > total {
+		return 0, 0, fmt.Errorf("invalid --shard %q (want 1 <= I <= N)", spec)
+	}
+	return index, total, nil
+}
+
+// ShardUnits partitions unique sorted unit IDs deterministically across shardTotal shards (1-based shardIndex),
+// guaranteeing an exact disjoint union across shardIndex = 1..shardTotal.
+func ShardUnits(ids []string, shardIndex, shardTotal int) map[string]bool {
+	if shardTotal <= 0 || shardIndex < 1 || shardIndex > shardTotal || len(ids) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	out := map[string]bool{}
+	for i, id := range sorted {
+		if i%shardTotal == shardIndex-1 {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// MergeRecordFiles merges one or more dynamic JSONL record files (typically from sharded CI recordings) into out,
+// keeping the newest record per (eco, unit, env) via dynamic.Merge. Fails closed if any input file is missing.
+func MergeRecordFiles(files []string, out string) (int, []string, error) {
+	if len(files) == 0 {
+		return 0, nil, errors.New("dynamic merge: at least one input file is required")
+	}
+	if strings.TrimSpace(out) == "" {
+		return 0, nil, errors.New("dynamic merge: output file (-o) is required")
+	}
+	var merged []dynamic.Record
+	var warns []string
+	for _, f := range files {
+		if _, err := os.Stat(f); err != nil {
+			return 0, warns, err
+		}
+		recs, w := dynamic.Load(f)
+		warns = append(warns, w...)
+		merged = dynamic.Merge(merged, recs)
+	}
+	if err := dynamic.Save(out, merged); err != nil {
+		return 0, warns, err
+	}
+	return len(merged), warns, nil
 }
 
 // ImportRecords merges the records of a JSONL file (made by Record with Out, typically on CI) into the state directory.
@@ -731,6 +846,11 @@ func (ix *Index) dynamicStatusOf(ctx context.Context, eco string, hint statusHin
 		envs, envErr := ix.dartStatusEnvs(ctx, an, ht)
 		st.EnvError = envErr
 		envOf = func(unit string) string { return envs[unit] }
+	} else if eco == elixirdyn.Eco {
+		collector = elixirdyn.CollectorID
+		envs, envErr := ix.elixirStatusEnvs(ctx, an, ht)
+		st.EnvError = envErr
+		envOf = func(unit string) string { return envs[unit] }
 	} else {
 		var env, c string
 		var err error
@@ -835,6 +955,8 @@ func (ix *Index) recordEco(ctx context.Context, e string, opt RecordOptions, rf 
 		return ix.recordRust(ctx, opt, rf, an, wt, head, now, keep, sum)
 	case dartdyn.Eco:
 		return ix.recordDart(ctx, opt, rf, an, wt, head, now, keep, sum)
+	case elixirdyn.Eco:
+		return ix.recordElixir(ctx, opt, rf, an, wt, head, now, keep, sum)
 	}
 	return nil, nil, nil
 }
@@ -843,10 +965,10 @@ func (ix *Index) recordEco(ctx context.Context, e string, opt RecordOptions, rf 
 // unit's runner command (runnerArgs: Python, Node, Ruby, PHP). Go splits them itself (splitGoArgs). An ecosystem missing here
 // records the runner environment only and skips units whose runner arguments are not neutral; every recorder applies them today.
 var argsRecorders = map[string]bool{godyn.Eco: true, rustdyn.Eco: true, jvm.Name: true, dotnetdyn.Eco: true, python.Name: true, node.Name: true,
-	rbdyn.Eco: true, phpdyn.Eco: true, dartdyn.Eco: true}
+	rbdyn.Eco: true, phpdyn.Eco: true, dartdyn.Eco: true, elixirdyn.Eco: true}
 
 // commandArgsRecorders are the ecosystems of argsRecorders that apply them to each unit's runner command rather than to a build.
-var commandArgsRecorders = map[string]bool{python.Name: true, node.Name: true, rbdyn.Eco: true, phpdyn.Eco: true, dartdyn.Eco: true}
+var commandArgsRecorders = map[string]bool{python.Name: true, node.Name: true, rbdyn.Eco: true, phpdyn.Eco: true, dartdyn.Eco: true, elixirdyn.Eco: true}
 
 // recordWithRunners records ecosystem e one group of units at a time, a group sharing the same runner arguments and environment
 // (runnerargs.go): each group runs with them and its records carry them in their environment.

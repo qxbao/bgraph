@@ -1,0 +1,71 @@
+# bgraph dynamic LPT sharding: production Buildkite pipeline template.
+#
+# Step 1 (`plan`) computes bgraph's affected test selection and uses `bgraph command --matrix-json` to dynamically
+# upload `0..K` balanced test shard steps via `buildkite-agent pipeline upload`:
+#   - `scope: none` -> uploads 0 test steps (no idle agents booted);
+#   - `scope: full` -> uploads the repository's full test suite step;
+#   - selective scope -> uploads `K <= 8` LPT-balanced shard steps (`bgraph command --shard I/K --strip-coverage`).
+
+env:
+  BGRAPH_VERSION: "v0.2.7"
+  BGRAPH_CACHE_DIR: "/var/lib/buildkite-agent/.cache/bgraph"
+
+steps:
+  - label: ":mag: Plan affected test shards (bgraph)"
+    key: "bgraph-plan"
+    command: |
+      set -euo pipefail
+      mkdir -p "$$HOME/.local/bin" "$$BGRAPH_CACHE_DIR"
+      export PATH="$$HOME/.local/bin:$$PATH"
+
+      if [ ! -x "$$HOME/.local/bin/bgraph" ]; then
+        ARCH="$$(uname -m)"
+        case "$$ARCH" in
+          x86_64 | amd64) GOARCH="amd64" ;;
+          aarch64 | arm64) GOARCH="arm64" ;;
+          *) echo "unsupported architecture: $$ARCH" >&2; exit 1 ;;
+        esac
+        VER="$${BGRAPH_VERSION#v}"
+        URL="https://github.com/qxbao/bgraph/releases/download/$${BGRAPH_VERSION}/bgraph_$${VER}_linux_$${GOARCH}.tar.gz"
+        curl -fsSL "$$URL" | tar -xz -C "$$HOME/.local/bin" bgraph
+        chmod +x "$$HOME/.local/bin/bgraph"
+      fi
+
+      BASE_BRANCH="$${BUILDKITE_PULL_REQUEST_BASE_BRANCH:-main}"
+      git fetch --no-tags origin "$$BASE_BRANCH"
+      BASE_REF="origin/$$BASE_BRANCH"
+
+      MATRIX_JSON="$$(mktemp)"
+      bgraph command --base "$$BASE_REF" --head HEAD --matrix-json --max-shards 8 --min-units-per-shard 2 >"$$MATRIX_JSON"
+
+      SCOPE="$$(jq -r '.scope' "$$MATRIX_JSON")"
+      FULL="$$(jq -r '.full' "$$MATRIX_JSON")"
+      SHARDS="$$(jq -r '.shard_count' "$$MATRIX_JSON")"
+      DYN_PIPE="$$(mktemp)"
+
+      if [ "$$FULL" = "true" ]; then
+        cat >"$$DYN_PIPE" <<'YAML'
+      steps:
+        - label: ":test_tube: Full test suite (bgraph widened)"
+          command: "npm test"
+      YAML
+        buildkite-agent pipeline upload --no-interpolation "$$DYN_PIPE"
+      elif [ "$$SHARDS" -gt 0 ]; then
+        {
+          echo "steps:"
+          i=1
+          while [ "$$i" -le "$$SHARDS" ]; do
+            echo "  - label: \":zap: Affected tests (shard $${i}/$${SHARDS})\""
+            echo "    command: |"
+            echo "      set -euo pipefail"
+            echo "      export PATH=\"\$$HOME/.local/bin:\$$PATH\""
+            echo "      SCRIPT=\"\$$(mktemp)\""
+            echo "      bgraph command --base \"$$BASE_REF\" --head HEAD --shard \"$${i}/$${SHARDS}\" --strip-coverage >\"\$$SCRIPT\""
+            echo "      bash -e \"\$$SCRIPT\""
+            i=$$((i + 1))
+          done
+        } >"$$DYN_PIPE"
+        buildkite-agent pipeline upload --no-interpolation "$$DYN_PIPE"
+      else
+        echo "bgraph scope=$$SCOPE: 0 affected test shards to run."
+      fi

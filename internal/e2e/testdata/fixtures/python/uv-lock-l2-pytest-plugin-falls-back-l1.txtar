@@ -1,0 +1,85 @@
+uv.lock L2 refuses pytest-* plugin bumps and falls back to L1 (all tests selected).
+-- base/bgraph.toml --
+[lockfile]
+level = "L2"
+-- base/pyproject.toml --
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest", "pytest-mock"]
+-- base/tests/test_a.py --
+def test_a():
+    assert True
+-- base/tests/test_b.py --
+def test_b():
+    assert True
+-- base/uv.lock --
+version = 1
+revision = 3
+requires-python = ">=3.10"
+
+[[package]]
+name = "demo"
+version = "0.1.0"
+source = { editable = "." }
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-mock" },
+]
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/pytest-8.0.0-py3-none-any.whl", hash = "sha256:pt1" },
+]
+
+[[package]]
+name = "pytest-mock"
+version = "3.12.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/pytest_mock-3.12.0-py3-none-any.whl", hash = "sha256:pm1" },
+]
+-- head/uv.lock --
+version = 1
+revision = 3
+requires-python = ">=3.10"
+
+[[package]]
+name = "demo"
+version = "0.1.0"
+source = { editable = "." }
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-mock" },
+]
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/pytest-8.0.0-py3-none-any.whl", hash = "sha256:pt1" },
+]
+
+[[package]]
+name = "pytest-mock"
+version = "3.14.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://example.invalid/pytest_mock-3.14.0-py3-none-any.whl", hash = "sha256:pm2" },
+]
+-- want --
+notfull
+widen lock_changed
+select tests/test_a.py
+select tests/test_b.py

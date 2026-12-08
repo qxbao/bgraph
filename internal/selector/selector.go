@@ -10,10 +10,12 @@ import (
 	"strings"
 
 	"github.com/qxbao/bgraph/internal/classify"
+	"github.com/qxbao/bgraph/internal/contract"
 	"github.com/qxbao/bgraph/internal/eco"
 	"github.com/qxbao/bgraph/internal/glob"
 	"github.com/qxbao/bgraph/internal/graph"
 	"github.com/qxbao/bgraph/internal/model"
+	"github.com/qxbao/bgraph/internal/noop"
 	"github.com/qxbao/bgraph/internal/rules"
 	"github.com/qxbao/bgraph/internal/tree"
 )
@@ -47,6 +49,11 @@ type Input struct {
 	// unless something references it or it is more than data (see keepExcluded): then it stays and a rule_rejected warning
 	// says why.
 	Exclude []*glob.Pattern
+	// SkipNoop: enable the pure-Go fail-closed semantic no-op diff filter (same as Rules.SemanticNoop()).
+	SkipNoop bool
+	// DisableNoop: suppress semantic no-op filtering even when Rules.SemanticNoop() is enabled (used by ImpactPreview
+	// where simulated 'M' edits share identical BaseTree/HeadTree bytes and must evaluate full blast radius).
+	DisableNoop bool
 }
 
 type state struct {
@@ -80,6 +87,8 @@ type ChangeInfo struct {
 	// Linked: the file is a symbolic link, or other paths read it through one (docs/architecture.md, "Paths, case, symlinks and
 	// LFS"); its aliases were classified as changed files too.
 	Linked bool
+	// Noop: the file was proven to be a comment/formatting-only semantic no-op and skipped from seeding.
+	Noop bool
 }
 
 // Result is Select's output together with the details the dynamic layer needs.
@@ -93,6 +102,16 @@ type Result struct {
 	// Graph: the union graph the selection walked (nil when the selection ended before it was built). Dynamic layers that narrow
 	// inside precise units read the edge kinds on the paths from the changed files.
 	Graph *graph.Graph
+	// Reach and PreciseReach are the full and changed-seed-only reverse reachability maps from Run.
+	Reach        graph.Reach
+	PreciseReach graph.Reach
+	// HeadAnalyses: head-tree ecosystem analyses (plus symlink analysis), used by the opt-in TASTING result cache
+	// so content-addressed unit fingerprints match across arbitrary base commits and branches.
+	HeadAnalyses []*eco.Analysis
+	// ContractSkipped: the MICROSCOPE contract pass was not run because no changed path (nor a path reading one through a
+	// symbolic link) is a contract spec. Its edges all point to virtual contract symbol nodes, so the selection is unchanged;
+	// HeadAnalyses then lacks the contract analysis, and callers needing it (TASTING) build it on demand.
+	ContractSkipped bool
 	// ChangedSeeds: the paths the precise walk starts from (the changed files that are graph nodes, the paths that read them
 	// through a symbolic link, the targets of changed links), in seed order.
 	ChangedSeeds []string
@@ -172,6 +191,7 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 	headA := make(map[string]*eco.Analysis, len(in.Ecos))
 	var projects []eco.Project
 	var units []model.TestUnit
+	activeEcos := 0
 	for i, e := range in.Ecos {
 		ba, ha := baseRes[i], headRes[i]
 		all = append(all, ba, ha)
@@ -179,9 +199,40 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 		projects = append(projects, ha.Projects...)
 		projects = append(projects, ba.Projects...)
 		units = append(units, ha.Tests...)
+		if len(ha.Projects) > 0 || len(ha.Tests) > 0 || len(ba.Projects) > 0 || len(ba.Tests) > 0 {
+			activeEcos++
+		}
 	}
-	g := graph.Build(append(all, eco.LinkAnalysis(in.BaseTree), eco.LinkAnalysis(in.HeadTree))...)
+	baseLink := eco.LinkAnalysis(in.BaseTree)
+	headLink := eco.LinkAnalysis(in.HeadTree)
+	// The contract pass only matters when a contract spec is classified (a changed path or one of its symlink aliases):
+	// every edge it adds points to a virtual contract symbol node, which a backward walk from real files never reaches.
+	var cp *contract.Pass
+	if contractTouched(changed, append(slices.Clip(all), baseLink, headLink)) {
+		cp = contract.Analyze(in.BaseTree, in.HeadTree, in.Rules)
+	} else {
+		res.ContractSkipped = true
+	}
+	var contractTestNodes map[string]bool
+	if cp != nil {
+		contractTestNodes = make(map[string]bool, len(units))
+		for _, u := range units {
+			for _, f := range u.Files {
+				contractTestNodes[f] = true
+			}
+		}
+	}
+	extra := []*eco.Analysis{baseLink, headLink}
+	if cp != nil && cp.Analysis != nil {
+		extra = append(extra, cp.Analysis)
+	}
+	g := graph.Build(append(all, extra...)...)
 	res.Graph = g
+	headAnalyses := append(slices.Clone(headRes), headLink)
+	if cp != nil && cp.Analysis != nil {
+		headAnalyses = append(headAnalyses, cp.Analysis)
+	}
+	res.HeadAnalyses = headAnalyses
 	links := linkSides(in.BaseTree, in.HeadTree)
 	// A file read through symbolic links changes every path that reads it (its aliases): they are classified as changed files
 	// too (a manifest seen through a directory link, a glob over the link directory, a scoped unresolved import...).
@@ -220,6 +271,10 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 		reason string
 	}
 	var ruleTargets []ruleTarget
+	noopSet := map[string]bool{}
+	skipNoop := !in.DisableNoop && (in.SkipNoop || in.Rules.SemanticNoop())
+	noopOpt := noop.Options{IgnoreLineShifts: in.Rules.IgnoreLineShifts()}
+	goSelfRead := map[string]bool{}
 
 	widenedLink := map[string]bool{}
 	widenLink := func(l tree.Link, why string) {
@@ -316,9 +371,29 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 				continue
 			}
 		}
-		// 2. Global inputs. With [options] nested_global_inputs = "subtree", one below the root widens to its subtree only (and the
+		// 2. Global inputs. Delegable global inputs (such as pnpm-workspace.yaml catalog-only edits) give ecosystems
+		// first shot to narrow them safely and fall back to the global widening rule if unclaimed. With
+		// [options] nested_global_inputs = "subtree", one below the root widens to its subtree only (and the
 		// ecosystems still classify it: a go.work also reaches the modules it uses outside its directory).
 		if w, ok := classify.Global(p); ok {
+			if classify.DelegableGlobal(p) {
+				delegated := false
+				for _, e := range in.Ecos {
+					if ws, ok := e.ClassifyChange(p, in.BaseTree, in.HeadTree, headA[e.Name()]); ok {
+						delegated = true
+						info[p].Claimed = append(info[p].Claimed, e.Name())
+						for _, ew := range ws {
+							s.widen(ew)
+							for _, sd := range ew.Seeds {
+								seeds = append(seeds, graph.Seed{Path: sd, Reason: ew.Reason + " " + p})
+							}
+						}
+					}
+				}
+				if delegated {
+					continue
+				}
+			}
 			info[p].Global = true
 			if sw, ok := nestedGlobal(w, in.Rules, projects); ok {
 				s.widen(sw)
@@ -353,13 +428,42 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 				}
 			}
 		}
+		// 3b. MICROSCOPE polyglot contract specs (.proto, OpenAPI, .graphql, SQL migrations).
+		if cp != nil {
+			if dec := cp.Classify(p, c.Status, g, activeEcos, contractTestNodes, in.DisableNoop); dec.Claimed {
+				claimed = true
+				info[p].Claimed = append(info[p].Claimed, "contract")
+				for _, w := range dec.Widenings {
+					s.widen(w)
+				}
+				if dec.EarlyCutoff {
+					if g.HasNonContractDependents(p) {
+						seeds = append(seeds, graph.Seed{Path: p, Reason: seedReason})
+					}
+					continue
+				}
+				for _, sd := range dec.Seeds {
+					seeds = append(seeds, graph.Seed{Path: sd, Reason: "changed contract " + p})
+				}
+				if g.HasNonContractDependents(p) {
+					seeds = append(seeds, graph.Seed{Path: p, Reason: seedReason})
+				}
+				continue
+			}
+		}
 		// 4. Graph node: walk backwards (even if already widened because of config: the union does no harm).
 		if g.IsNode(p) {
+			if skipNoop && isSemanticNoop(c, info[p], claimed, g, in.BaseTree, in.HeadTree, in.Rules, noopOpt, goSelfRead) {
+				info[p].Noop = true
+				noopSet[p] = true
+				s.sel.NoopFiles = append(s.sel.NoopFiles, p)
+				continue
+			}
 			seeds = append(seeds, graph.Seed{Path: p, Reason: seedReason})
 			// Code/data file that nothing depends on: walking backwards reaches no test, but a test may still use it outside the graph
-			// (read via fs, run via child_process). Nobody known → widen to the project (unreferenced_file, docs/architecture.md).
-			if r := g.Role(p); !claimed && r != model.RoleTest && r != model.RoleConfig && r != model.RoleManifest && r != model.RoleLock &&
-				!g.HasDependents(p) {
+			// (read via fs, run via child_process). An unclaimed manifest/config/lock node with no dependents (e.g. a deleted project
+			// marker no ecosystem's head analysis claimed) must also widen fail-closed instead of silently selecting 0 tests.
+			if r := g.Role(p); !claimed && r != model.RoleTest && !g.HasDependents(p) {
 				if pr, ok := eco.NearestProject(projects, p); ok {
 					s.widen(model.Widening{Tier: model.TierModule, Reason: model.ReasonUnreferenced, Path: p, Scope: pr.Dir,
 						Detail:  "no file in the graph depends on this file; a test may read/run it outside the graph",
@@ -392,6 +496,9 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 		}
 		hit := ""
 		for _, c := range work {
+			if noopSet[c.Path] && u.Class != model.UnresolvedUncertainScan && !strings.ContainsAny(u.Spec, "?!") {
+				continue
+			}
 			if triggerMatcher.Triggers(u, c.Path) {
 				if u.SkipTests && g.Role(c.Path) == model.RoleTest && !g.Referenced(c.Path) {
 					continue
@@ -419,7 +526,13 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 		return s.finishFull()
 	}
 
-	reach := g.Walk(seeds)
+	units = DedupUnits(units)
+	unitFiles := map[string]bool{}
+	for _, u := range units {
+		for _, f := range u.Files {
+			unitFiles[f] = true
+		}
+	}
 	// The precise walk: from the changed files only (docs/dynamic-layer.md §1). Seeds of unresolved imports are added after every
 	// changed-file seed, so the changed-file seeds are exactly those whose reason starts with "changed" (a changed file, a path that
 	// reads it through a symbolic link, the targets of a changed link).
@@ -429,10 +542,20 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 			changedSeeds = append(changedSeeds, sd)
 		}
 	}
-	reachP := g.Walk(changedSeeds)
 	for _, sd := range changedSeeds {
 		res.ChangedSeeds = append(res.ChangedSeeds, sd.Path)
 	}
+	skipEdges, narrowedSeeds := narrowWalk(in, work, info, seeds, baseRes, headRes, g, units, unitFiles)
+	walkSeeds := seeds
+	walkChangedSeeds := changedSeeds
+	if len(narrowedSeeds) > 0 {
+		walkSeeds = append(slices.Clone(seeds), narrowedSeeds...)
+		walkChangedSeeds = append(slices.Clone(changedSeeds), narrowedSeeds...)
+	}
+	reach := g.WalkSkipping(walkSeeds, skipEdges)
+	res.Reach = reach
+	reachP := g.WalkSkipping(walkChangedSeeds, skipEdges)
+	res.PreciseReach = reachP
 	// Warnings of the current tree relevant to the selection (the file with the problem is on the backward path).
 	for _, e := range in.Ecos {
 		if ha := headA[e.Name()]; ha != nil {
@@ -443,7 +566,6 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 			}
 		}
 	}
-	units = DedupUnits(units)
 	chosen := map[string]*model.SelectedTest{}
 	precise := map[string]bool{}
 	res.UnitEco = map[string]string{}
@@ -467,12 +589,6 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 		if f, ok := ReachedFile(u, reach); ok {
 			_, exact := ReachedFile(u, reachP)
 			choose(u, strings.Join(reach.Chain(f), " ; "), exact)
-		}
-	}
-	unitFiles := map[string]bool{}
-	for _, u := range units {
-		for _, f := range u.Files {
-			unitFiles[f] = true
 		}
 	}
 	// Scope widening (module/package): every test unit in the scope.
@@ -571,8 +687,149 @@ func run(ctx context.Context, in Input, res *Result) model.Selection {
 			s.sel.Scope = model.Max(s.sel.Scope, w.Tier)
 		}
 	}
+	if len(s.sel.NoopFiles) > 0 {
+		slices.Sort(s.sel.NoopFiles)
+		s.sel.NoopFiles = slices.Compact(s.sel.NoopFiles)
+	}
 	s.sel.IndexStats = map[string]int{"units": len(units), "seeds": len(seeds), "reached": len(reach), "unresolved": len(g.Unresolved)}
+	if len(s.sel.NoopFiles) > 0 {
+		s.sel.IndexStats["noop"] = len(s.sel.NoopFiles)
+	}
 	return s.sel
+}
+
+// isSemanticNoop checks whether a modified regular source/test file in the graph can be safely skipped
+// as a proven comment/formatting-only change without failing open.
+func isSemanticNoop(c Changed, ci *ChangeInfo, claimed bool, g *graph.Graph, base, head tree.Tree, rf *rules.File, opt noop.Options, goSelfRead map[string]bool) bool {
+	if c.Status != 'M' || claimed || ci.Linked || ci.Rule || ci.Global || ci.Excluded {
+		return false
+	}
+	if c.OldMode != c.NewMode {
+		return false
+	}
+	if c.NewMode != "" && c.NewMode != "100644" && c.NewMode != "100755" {
+		return false
+	}
+	if !noop.Supported(c.Path) {
+		return false
+	}
+	if !onlySourceOrTestRoles(ci.Roles) {
+		return false
+	}
+	// Unreferenced non-test files may be read as raw text outside the graph: fail closed.
+	if !g.HasDependents(c.Path) && g.Role(c.Path) != model.RoleTest {
+		return false
+	}
+	if g.ReadAsData(c.Path) {
+		return false
+	}
+	// Rust build scripts (default build.rs, custom [package] build scripts, and their modules) may inspect
+	// source files, emit cargo:rerun-if-changed directives, or generate code: fail closed.
+	if path.Base(c.Path) == "build.rs" || g.IsBuildScript(c.Path) {
+		return false
+	}
+	if base == nil || head == nil || !base.Has(c.Path) || !head.Has(c.Path) {
+		return false
+	}
+	// Go packages whose *_test.go inspect package sources (go/parser, go/ast, go/doc, literal .go paths...)
+	// can observe comment edits directly: fail closed.
+	if strings.HasSuffix(c.Path, ".go") {
+		dir := path.Dir(c.Path)
+		reads, ok := goSelfRead[dir]
+		if !ok {
+			reads = noop.GoPackageReadsOwnSources(base, dir) || noop.GoPackageReadsOwnSources(head, dir)
+			goSelfRead[dir] = reads
+		}
+		if reads {
+			return false
+		}
+	}
+	// Python modules inspected via inspect.getcomments/getsource/getsourcelines can observe comments: fail closed.
+	if isPythonPath(c.Path) && pythonInspectsSource(c.Path, g, base, head) {
+		return false
+	}
+	// Line-scoped [[dynamic]] declarations bind specific source line numbers: never allow line shifts on them.
+	if opt.IgnoreLineShifts && hasLineScopedDynamic(rf, c.Path) {
+		opt.IgnoreLineShifts = false
+	}
+	bBytes, err := base.Read(c.Path)
+	if err != nil {
+		return false
+	}
+	hBytes, err := head.Read(c.Path)
+	if err != nil {
+		return false
+	}
+	ok, _ := noop.IsNoop(c.Path, bBytes, hBytes, opt)
+	return ok
+}
+
+func isPythonPath(p string) bool {
+	ext := strings.ToLower(path.Ext(p))
+	return ext == ".py" || ext == ".pyi" || ext == ".pyw"
+}
+
+func pythonInspectsSource(p string, g *graph.Graph, base, head tree.Tree) bool {
+	checkFile := func(f string) bool {
+		if !isPythonPath(f) {
+			return false
+		}
+		for _, t := range []tree.Tree{base, head} {
+			if t == nil || !t.Has(f) {
+				continue
+			}
+			b, err := t.Read(f)
+			if err != nil || noop.PythonInspectsSource(b) {
+				return true
+			}
+		}
+		return false
+	}
+	seen := map[string]bool{}
+	for f := range g.Walk([]graph.Seed{{Path: p}}) {
+		seen[f] = true
+		if checkFile(f) {
+			return true
+		}
+	}
+	var tm eco.TriggerMatcher
+	for _, u := range g.Unresolved {
+		if u.ScopeTier == model.TierNone || seen[u.File] || !isPythonPath(u.File) {
+			continue
+		}
+		if tm.Triggers(u, p) && checkFile(u.File) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLineScopedDynamic(rf *rules.File, p string) bool {
+	if rf == nil {
+		return false
+	}
+	for _, d := range rf.Dynamics {
+		if d.File == p && len(d.Lines) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func onlySourceOrTestRoles(roles map[string][2]model.Role) bool {
+	hasOne := false
+	for _, pair := range roles {
+		for _, r := range pair {
+			if r == "" {
+				continue
+			}
+			if r != model.RoleSource && r != model.RoleTest {
+				return false
+			}
+			hasOne = true
+		}
+	}
+	return hasOne
 }
 
 // nestedGlobal scopes the global input w ([options] nested_global_inputs = "subtree", docs/configuration.md): a file below the
@@ -691,6 +948,32 @@ func isUnresolvedReason(r string) bool {
 	switch r {
 	case model.ReasonDynamicImport, model.ReasonAmbiguousImport, model.ReasonUncertainScan, model.ReasonUnknownImport:
 		return true
+	}
+	return false
+}
+
+// contractTouched reports whether the contract pass can classify any changed file: a changed path is a contract spec, or a
+// contract spec path reads a changed file through a symbolic link (an alias that withAliases adds to the classified set).
+func contractTouched(changed []Changed, analyses []*eco.Analysis) bool {
+	set := make(map[string]bool, len(changed))
+	for _, c := range changed {
+		if _, ok := contract.IsContractFile(c.Path); ok {
+			return true
+		}
+		set[c.Path] = true
+	}
+	for _, a := range analyses {
+		if a == nil {
+			continue
+		}
+		for _, e := range a.Edges {
+			if e.Kind != model.EdgeSymlink || !set[e.To] {
+				continue
+			}
+			if _, ok := contract.IsContractFile(e.From); ok {
+				return true
+			}
+		}
 	}
 	return false
 }

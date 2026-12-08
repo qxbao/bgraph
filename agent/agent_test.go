@@ -435,7 +435,10 @@ func TestSpecs(t *testing.T) {
 			t.Errorf("%s: %+v (only test_commands, which writes list files, is not read-only)", s.Name, s)
 		}
 	}
-	if strings.Join(names, ",") != "affected_tests,test_commands,dependents_of,explain_selection,unresolved_imports,repo_status" {
+	if len(specs) > 8 {
+		t.Errorf("MCP tool count = %d, must stay <= 8", len(specs))
+	}
+	if strings.Join(names, ",") != "affected_tests,test_commands,dependents_of,explain_selection,unresolved_imports,repo_status,impact_preview" {
 		t.Errorf("names = %v", names)
 	}
 	// The embedded Command is flattened, as encoding/json does.
@@ -523,5 +526,247 @@ pytest = ["GLOBAL_PY=1"]
 	if len(raw.Commands[0].Env) != 0 || strings.Contains(raw.Commands[0].Shell, "-k smoke") ||
 		len(raw.Commands[1].Env) != 0 || strings.Contains(raw.Commands[1].Shell, "not slow") {
 		t.Errorf("NoRunnerArgs failed to omit setup: %+v", raw.Commands)
+	}
+}
+
+func TestMultiHostMCPInstallAutoDetectAndPreservation(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "AGENTS.md", "# Agents\n")
+	write(t, root, ".cursor/mcp.json", `{"mcpServers":{"existing":{"command":"cursor-tool"}}}`)
+	write(t, root, ".vscode/mcp.json", `{"inputs":[{"id":"key","type":"promptString"}],"servers":{"existing":{"type":"stdio","command":"vs-tool"}}}`)
+	codexOrig := "# User Codex config\nmodel = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"other-mcp\"\nargs = [\"serve\"]\n"
+	write(t, root, ".codex/config.toml", codexOrig)
+
+	// Auto-detects .cursor, .vscode and .codex (without writing .mcp.json when no Claude files exist).
+	cs, err := Install(root, InstallOptions{MCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := actions(cs)
+	want := map[string]string{
+		"AGENTS.md":          "updated",
+		".cursor/mcp.json":   "updated",
+		".vscode/mcp.json":   "updated",
+		".codex/config.toml": "updated",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("install actions = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("install %s = %s, want %s", k, got[k], v)
+		}
+	}
+
+	if s, _ := read(t, root, ".cursor/mcp.json"); !strings.Contains(s, `"existing"`) || !strings.Contains(s, `"bgraph"`) {
+		t.Errorf(".cursor/mcp.json = %s", s)
+	}
+	if s, _ := read(t, root, ".vscode/mcp.json"); !strings.Contains(s, `"inputs"`) || !strings.Contains(s, `"vs-tool"`) ||
+		!strings.Contains(s, `"type": "stdio"`) || !strings.Contains(s, `"bgraph"`) {
+		t.Errorf(".vscode/mcp.json = %s", s)
+	}
+	if s, _ := read(t, root, ".codex/config.toml"); !strings.Contains(s, "# User Codex config") ||
+		!strings.Contains(s, `model = "gpt-5"`) || !strings.Contains(s, "[mcp_servers.other]") ||
+		!strings.Contains(s, "[mcp_servers.bgraph]") {
+		t.Errorf(".codex/config.toml = %s", s)
+	}
+
+	// Idempotent second run.
+	cs, err = Install(root, InstallOptions{MCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cs {
+		if c.Action != "unchanged" {
+			t.Errorf("second install changed %s: %s", c.Path, c.Action)
+		}
+	}
+
+	// Uninstall removes bgraph entries while keeping user comments and sibling servers intact.
+	if _, err := Uninstall(root); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := read(t, root, ".cursor/mcp.json"); strings.Contains(s, "bgraph") || !strings.Contains(s, `"existing"`) {
+		t.Errorf(".cursor/mcp.json after uninstall = %s", s)
+	}
+	if s, _ := read(t, root, ".vscode/mcp.json"); strings.Contains(s, "bgraph") || !strings.Contains(s, `"inputs"`) || !strings.Contains(s, `"vs-tool"`) {
+		t.Errorf(".vscode/mcp.json after uninstall = %s", s)
+	}
+	if s, _ := read(t, root, ".codex/config.toml"); s != codexOrig {
+		t.Errorf(".codex/config.toml after uninstall:\ngot:  %q\nwant: %q", s, codexOrig)
+	}
+}
+
+func TestMultiHostMCPCustomizedEntriesPreservedAndCleanRemoval(t *testing.T) {
+	// 1. Fresh repo with all 4 MCP hosts removes all generated files and empty dirs on Uninstall.
+	fresh := t.TempDir()
+	allMCP, err := ParseMCPTargets("all")
+	if err != nil || len(allMCP) != 4 {
+		t.Fatalf("ParseMCPTargets(all) = %v, %v", allMCP, err)
+	}
+	if _, err := Install(fresh, InstallOptions{Skill: true, Hook: true, MCP: true, MCPTargets: allMCP}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json", ".codex/config.toml"} {
+		if _, ok := read(t, fresh, rel); !ok {
+			t.Errorf("missing %s", rel)
+		}
+	}
+	if _, err := Uninstall(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(fresh); len(entries) != 0 {
+		t.Errorf("files left behind after uninstall: %v", entries)
+	}
+
+	// 2. User-customized bgraph MCP entries are neither clobbered by Install nor deleted by Uninstall.
+	cust := t.TempDir()
+	write(t, cust, ".cursor/mcp.json", `{"mcpServers":{"bgraph":{"command":"/custom/bgraph","args":["mcp"]}}}`)
+	write(t, cust, ".vscode/mcp.json", `{"servers":{"bgraph":{"type":"stdio","command":"/custom/bgraph","args":["mcp"]}}}`)
+	customCodex := "[mcp_servers.bgraph]\ncommand = \"/custom/bgraph\"\nargs = [\"mcp\", \"--trust-native-env\"]\n"
+	write(t, cust, ".codex/config.toml", customCodex)
+
+	if _, err := Install(cust, InstallOptions{MCP: true, MCPTargets: allMCP}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall(cust); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".cursor/mcp.json", ".vscode/mcp.json", ".codex/config.toml"} {
+		if s, _ := read(t, cust, rel); !strings.Contains(s, "/custom/bgraph") {
+			t.Errorf("customized %s was altered: %s", rel, s)
+		}
+	}
+}
+
+func TestAgentInstallDoesNotWidenWorkingTreeSelection(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	root := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	runGit := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@e", "-c", "core.autocrlf=false"}, args...)...)
+		c.Dir = root
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	runGit("init", "-q", "-b", "main")
+	write(t, root, "package.json", `{"name":"demo","devDependencies":{"vitest":"^2.0.0"}}`)
+	write(t, root, "src/a.ts", "export const a = 1;\n")
+	write(t, root, "src/a.test.ts", "import { a } from './a';\n")
+	write(t, root, "src/b.ts", "export const b = 1;\n")
+	write(t, root, "src/b.test.ts", "import { b } from './b';\n")
+	runGit("add", "-A")
+	runGit("commit", "-q", "-m", "init")
+
+	allMCP, _ := ParseMCPTargets("all")
+	if _, err := Install(root, InstallOptions{Skill: true, Hook: true, MCP: true, MCPTargets: allMCP}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	ix, err := bgraph.Open(ctx, root, bgraph.Options{MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+
+	// 1. Agent install files alone in the working tree must NOT trigger ReasonUnknownFile widening.
+	sel, err := ix.Select(ctx, bgraph.Change{Base: "HEAD", Worktree: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Scope != bgraph.TierNone || len(sel.Tests) != 0 || len(sel.Widening) != 0 {
+		t.Fatalf("agent install widened clean repo: scope=%s tests=%v widening=%+v", sel.Scope, sel.Tests, sel.Widening)
+	}
+
+	// 2. Editing src/a.ts with untracked agent configs present selects ONLY src/a.test.ts at TierGraph.
+	write(t, root, "src/a.ts", "export const a = 2;\n")
+	sel, err = ix.Select(ctx, bgraph.Change{Base: "HEAD", Worktree: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Scope != bgraph.TierGraph || len(sel.Tests) != 1 || sel.Tests[0].Unit != "src/a.test.ts" || len(sel.Widening) != 0 {
+		t.Fatalf("unexpected selection with untracked agent configs: scope=%s tests=%+v widening=%+v", sel.Scope, sel.Tests, sel.Widening)
+	}
+
+	// 3. Fail-closed check: if a test explicitly imports .mcp.json, changing .mcp.json still selects that test.
+	write(t, root, "src/a.ts", "export const a = 1;\n")
+	write(t, root, "src/mcp.test.ts", "import cfg from '../.mcp.json';\nconsole.log(cfg);\n")
+	runGit("add", "-A")
+	runGit("commit", "-q", "-m", "commit agent files and importer test")
+	write(t, root, ".mcp.json", "{\n  \"mcpServers\": {\n    \"bgraph\": {\n      \"args\": [\"mcp\"],\n      \"command\": \"bgraph\"\n    },\n    \"extra\": {\"command\": \"x\"}\n  }\n}\n")
+	sel, err = ix.Select(ctx, bgraph.Change{Base: "HEAD", Worktree: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Scope != bgraph.TierGraph || len(sel.Tests) != 1 || sel.Tests[0].Unit != "src/mcp.test.ts" {
+		t.Fatalf("graph-referenced .mcp.json failed open: scope=%s tests=%+v", sel.Scope, sel.Tests)
+	}
+}
+
+func TestAgentInstallIdempotentCursorVSCodeAndInlineCodexTOML(t *testing.T) {
+	// 1. In a .cursor-only or .vscode-only repo without pre-existing CLAUDE.md/AGENTS.md,
+	// repeated Install({Skill: true, Hook: true, MCP: true}) must stay 100% idempotent and NEVER create .mcp.json.
+	for _, hostDir := range []string{".cursor", ".vscode"} {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, hostDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		opt := InstallOptions{Skill: true, Hook: true, MCP: true}
+		if _, err := Install(root, opt); err != nil {
+			t.Fatalf("%s first install: %v", hostDir, err)
+		}
+		if _, exists := read(t, root, ".mcp.json"); exists {
+			t.Fatalf("%s first install unexpectedly created .mcp.json", hostDir)
+		}
+		cs2, err := Install(root, opt)
+		if err != nil {
+			t.Fatalf("%s second install: %v", hostDir, err)
+		}
+		for _, c := range cs2 {
+			if c.Action != "unchanged" {
+				t.Errorf("%s second install modified %s (%s)", hostDir, c.Path, c.Action)
+			}
+		}
+		if _, exists := read(t, root, ".mcp.json"); exists {
+			t.Fatalf("%s second install unexpectedly created .mcp.json", hostDir)
+		}
+	}
+
+	// 2. Inline `mcp_servers = { other = { command = "x" } }` in .codex/config.toml must produce valid TOML on Install & Uninstall.
+	codexRoot := t.TempDir()
+	write(t, codexRoot, ".codex/config.toml", "model = \"gpt-5\"\nmcp_servers = { other = { command = \"x\" } }\n")
+	if _, err := Install(codexRoot, InstallOptions{MCP: true}); err != nil {
+		t.Fatalf("codex inline table install: %v", err)
+	}
+	if _, exists := read(t, codexRoot, ".mcp.json"); exists {
+		t.Fatalf("codex-only repo unexpectedly created .mcp.json")
+	}
+	// Second install must succeed (valid TOML) and report unchanged on .codex/config.toml.
+	cs2, err := Install(codexRoot, InstallOptions{MCP: true})
+	if err != nil {
+		t.Fatalf("codex inline table second install (invalid TOML?): %v", err)
+	}
+	for _, c := range cs2 {
+		if c.Action != "unchanged" {
+			t.Errorf("codex second install changed %s: %s", c.Path, c.Action)
+		}
+	}
+	if _, err := Uninstall(codexRoot); err != nil {
+		t.Fatalf("codex inline table uninstall: %v", err)
+	}
+	after, ok := read(t, codexRoot, ".codex/config.toml")
+	if !ok || strings.Contains(after, "bgraph") || !strings.Contains(after, "other") || !strings.Contains(after, "gpt-5") {
+		t.Fatalf("unexpected .codex/config.toml after uninstall:\n%s", after)
 	}
 }

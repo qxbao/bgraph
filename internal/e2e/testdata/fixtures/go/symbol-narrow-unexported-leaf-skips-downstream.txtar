@@ -1,0 +1,81 @@
+Editing an unexported leaf helper in shared pkg/util skips all downstream packages while running pkg/util's own tests.
+-- base/go.mod --
+module example.com/m
+
+go 1.25
+-- base/pkg/util/util.go --
+package util
+
+func helper() int {
+	return 1
+}
+
+func HelperA() int {
+	return 10
+}
+
+func HelperB() int {
+	return 20
+}
+-- base/pkg/util/util_test.go --
+package util
+
+import "testing"
+
+func TestUtil(t *testing.T) {}
+-- base/pkg/b/b.go --
+package b
+
+import "example.com/m/pkg/util"
+
+func UseB() int { return util.HelperB() }
+-- base/pkg/b/b_test.go --
+package b
+
+import "testing"
+
+func TestB(t *testing.T) {}
+-- base/pkg/c/c.go --
+package c
+
+import "example.com/m/pkg/util"
+
+func UseC() int { return util.HelperA() }
+-- base/pkg/c/c_test.go --
+package c
+
+import "testing"
+
+func TestC(t *testing.T) {}
+-- base/pkg/d/d.go --
+package d
+
+import "example.com/m/pkg/c"
+
+func UseD() int { return c.UseC() }
+-- base/pkg/d/d_test.go --
+package d
+
+import "testing"
+
+func TestD(t *testing.T) {}
+-- head/pkg/util/util.go --
+package util
+
+func helper() int {
+	return 2
+}
+
+func HelperA() int {
+	return 10
+}
+
+func HelperB() int {
+	return 20
+}
+-- want --
+precise go:pkg/util
+noselect go:pkg/b
+noselect go:pkg/c
+noselect go:pkg/d
+scope graph

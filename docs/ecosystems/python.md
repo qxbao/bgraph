@@ -8,9 +8,9 @@ bgraph selects affected pytest tests (and tests of projects driven by Django's o
 |---|---|
 | Granularity | One test file per unit; a directory unit for collection-hook scopes; a whole-project unit when collection settings are computed |
 | Unit ID format | Repo-relative path of the test file, e.g. `tests/test_api.py`; a directory for a collection-hook scope, e.g. `tests/examplefiles`; `<py-all-tests:DIR>` for a whole-project unit, e.g. `<py-all-tests:.>` |
-| Runners | pytest (`python -m pytest`); Django's runner (`tests/runtests.py`, `runtests.py`, `manage.py test`) |
+| Runners | pytest (`python -m pytest`); stdlib `unittest` (`python -m unittest`); Django's runner (`tests/runtests.py`, `runtests.py`, `manage.py test`); optional `uv run` / `poetry run` launcher (`[options] python_launcher` / `[runner_launcher]`) |
 | Manifests/configs read | `pyproject.toml`, `setup.cfg`, `setup.py` (text only), `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `tox.ini`, `Pipfile`, requirements files, `conftest.py` |
-| Lockfiles (and level) | `uv.lock` (version 1) and `poetry.lock` (lock-version 1.x, 2.x): **L1**; `pdm.lock`, `Pipfile.lock`, `pylock.toml` / `pylock.*.toml`, requirements and constraints files: **L0**. See [lockfiles](../lockfiles.md) |
+| Lockfiles (and level) | `uv.lock` (version 1: **L1** by default, **L2** opt-in for pure `-none-any.whl` registry bumps) and `poetry.lock` (lock-version 1.x, 2.x: **L1**); `pdm.lock`, `Pipfile.lock`, `pylock.toml` / `pylock.*.toml`, requirements and constraints files: **L0**. See [lockfiles](../lockfiles.md) |
 | Dynamic layer | Yes, record-based narrowing per test file: see [dynamic layer](../dynamic-layer.md) (Python collector and environment fingerprint sections) |
 
 ## Supported layouts
@@ -40,6 +40,7 @@ A file is a pytest test unit when:
 | Directory unit | A `conftest.py` that implements `pytest_collect_file`, `pytest_collect_directory`, `pytest_pycollect_makemodule` or `pytest_ignore_collect` (itself or through a repo plugin it loads with `pytest_plugins`), a `-p` plugin or `pytest11` entry point of the repo that does, or `--doctest-glob` in `addopts`: any file below may be a test item | the directory |
 | Whole-project unit | `python_files`, `testpaths`, `norecursedirs`, `pythonpath` or `addopts` is computed (a `{…}` substitution in `tox.ini`, `${…}` in a key other than `addopts`, a TOML value that is not a string or a list of strings) or the config file is unreadable or not valid TOML | `<py-all-tests:DIR>` (DIR = the configuration's directory) |
 | Django test module | No pytest configuration applies and the project has `tests/runtests.py`, `runtests.py` or `manage.py`: `test*.py` files below the label root, through a chain of packages (`__init__.py` in every directory) | file path |
+| `unittest` module | No pytest configuration or pytest dependency applies, no Django runner applies, and the project's `test_*.py` / `*_test.py` files import stdlib `unittest` (`unittest.TestCase`) | file path |
 
 A whole-project unit is selected whenever anything is selected or widened, and runs the project's whole suite.
 
@@ -91,7 +92,7 @@ Widenings below, except the global `.python-version` row, are `module` tier and 
 | `Pipfile` | `manifest_changed`, scope = its directory |
 | `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml` | `test_config_changed`, scope = its directory |
 | `tox.ini`, `noxfile.py` | `test_config_changed`, scope = its directory |
-| `uv.lock`, `poetry.lock` | `lock_changed` at [level L1](../lockfiles.md#level-l1): the projects whose resolved dependency closure changed, plus the rules for the shared environment below; L0 (as the next row) when the lockfile cannot be compared |
+| `uv.lock`, `poetry.lock` | `lock_changed` at [level L1](../lockfiles.md#level-l1) (and opt-in [level L2](../lockfiles.md#level-l2-opt-in) on `uv.lock` for pure `-none-any.whl` registry bumps via `<pyext:top>` importers): the projects whose resolved dependency closure changed, plus the rules for the shared environment below; L0 (as the next row) when the lockfile cannot be compared |
 | `pdm.lock`, `Pipfile.lock`, `pylock.toml`, `pylock.*.toml`; requirements files: a `.txt` or `.in` whose name starts with `requirements`, `constraints` or `requirement-`, or ends with `-requirements`/`_requirements` (case-insensitive), or any `.txt`/`.in` in a directory named `requirements`, `reqs` or `requirement` | `lock_changed` at L0, scope = the deepest enclosing Python project (the repository root when none) |
 | `.flake8`, `.pylintrc`, `.isort.cfg`, `mypy.ini`, `ruff.toml`, `.coveragerc`, `.pre-commit-config.yaml`, `.editorconfig`, `MANIFEST.in`, `codecov.yml`, `.readthedocs.yaml`, `pyrightconfig.json`… and `docs/conf.py` (in `docs/`, `doc/`, `source/`) | Nothing |
 | Native sources (`.pyx`, `.pxd`, `.pxi`, `.c`, `.h`, `.cpp`, `.f90`, `.rs`, `.cu`…, `meson.build`, `CMakeLists.txt`) in a project that builds extensions | `unknown_file`, scope = the project |
@@ -153,8 +154,11 @@ reason = "load() only imports the plugins/ modules"
 |---|---|
 | pytest | `python -m pytest --rootdir R -c CFG <files and directories>` (R = the configuration's directory, CFG = the configuration file, both relative to the project directory, e.g. `--rootdir .. -c ../pyproject.toml`; `--rootdir .` and no `-c` without a configuration) |
 | pytest, whole-project unit | `python -m pytest --rootdir R -c CFG` (no paths) |
+| `unittest` | `python -m unittest <files>` (or `python -m unittest discover -s .` for a whole-project unit) |
 | Django, `tests/runtests.py` | `python tests/runtests.py <labels>` (labels relative to `tests/`) |
 | Django, `manage.py` | `python manage.py test <labels>` |
+
+- When `[options] python_launcher = "auto"` (or `"uv"` / `"poetry"` in `bgraph.toml`, or `[runner_launcher]`), `python` commands are prefixed with `uv run` when the project is governed by `uv.lock` or `poetry run` when governed by `poetry.lock`.
 
 - Django labels are dotted module paths (`admin_views.test_forms`), relative to the driver's directory for `runtests.py` and to the project directory for `manage.py`; a file outside the label root runs the whole suite (the driver with no labels).
 - A long pytest list is written to a file when `--list-dir` is given and passed as `@<file>` (needs pytest 8.2 or later); otherwise long lists are split into batches of at most 8000 characters per command line (session fixtures run once per batch; merge the exit codes).
@@ -177,7 +181,7 @@ See [CLI](../cli.md) for `--json` and `--list-dir`.
 - **`pytest11` entry points** declared anywhere in the repo are inputs of every test of the repo.
 - **One declared-dependency set for the repository**: a distribution declared by one project counts as declared for imports in every project.
 - **Manifest changes** (`version` included) widen to the whole project, since installed metadata is visible at run time.
-- **Lockfiles.** `pdm.lock`, `Pipfile.lock`, `pylock.toml` and requirements files stay at L0: any change selects every Python test of the project. For `uv.lock` and `poetry.lock` (L1), markers are not evaluated (an edge counts for every platform and Python version), every extra and group is part of the closure, and a pytest plugin is recognized by name: a plugin whose distribution name neither mentions pytest nor is listed, declared only by another member of a uv workspace, is not seen as a plugin. A `poetry.lock` has a single project, so any package change selects every test of it.
+- **Lockfiles.** `pdm.lock`, `Pipfile.lock`, `pylock.toml` and requirements files stay at L0: any change selects every Python test of the project. For `uv.lock` and `poetry.lock` (L1), markers are not evaluated (an edge counts for every platform and Python version), every extra and group is part of the closure, and a pytest plugin is recognized by name: a plugin whose distribution name neither mentions pytest nor is listed, declared only by another member of a uv workspace, is not seen as a plugin. Opt-in L2 narrows `uv.lock` only for pure-Python registry wheels (`*-none-any.whl`) with known top-level import names and no dynamic imports; `poetry.lock` has a single project and stays at L1.
 - **Not seen by the scanner:** files read with `open()` at run time, subprocesses, and plugins enabled outside the repository configuration (environment variables, command-line `-p`). Unreferenced files widen their project instead of being missed.
 - Only `tox.ini`'s `[pytest]` section is read as configuration; tox environments themselves are not modeled (a `tox.ini` change widens the project).
 

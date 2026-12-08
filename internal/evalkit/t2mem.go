@@ -64,6 +64,46 @@ func parseProcStat(stat string) (pgrp int, rssPages int64, ok bool) {
 	return g, rss, true
 }
 
+// errOutputLimit is returned by runProc when the command was killed for printing more than maxProcStdout to stdout.
+var errOutputLimit = errors.New("killed: stdout over the output limit")
+
+// maxProcStdout bounds the stdout runProc keeps (a suite's whole JSON report must fit; a mutant printing in a loop must not).
+var maxProcStdout = 256 << 20 // a variable for tests
+
+// capBuffer keeps the first max bytes written to it and calls over once (outside its lock) when a write goes past them; later
+// writes are dropped.
+type capBuffer struct {
+	mu   sync.Mutex
+	max  int
+	buf  bytes.Buffer
+	over func()
+	hit  bool
+}
+
+func (c *capBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	first := false
+	if room := c.max - c.buf.Len(); len(p) > room {
+		if room > 0 {
+			c.buf.Write(p[:room])
+		}
+		first, c.hit = !c.hit, true
+	} else {
+		c.buf.Write(p)
+	}
+	c.mu.Unlock()
+	if first && c.over != nil {
+		c.over()
+	}
+	return len(p), nil
+}
+
+func (c *capBuffer) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
 // tailBuffer keeps the last max bytes written to it, so a run printing without bound cannot exhaust bgraph-eval's own memory.
 type tailBuffer struct {
 	mu  sync.Mutex

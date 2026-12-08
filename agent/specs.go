@@ -23,25 +23,36 @@ type ToolSpec struct {
 // Tool descriptions, as the agent reads them.
 const (
 	descAffected = "Select the tests affected by the change between base and head (default: merge-base with the default branch → working tree). " +
-		"Returns scope (none|graph|package|module|full), the tests (with reasons unless compact=true), and the widening/warnings sections that explain why " +
-		"the scope was widened. Pass compact=true to null the verbose per-test reasons/files arrays (runner_paths and test_modules are kept) while keeping fail-closed scope, widening, warnings and counts. " +
-		"scope=full means run everything. To get the commands that run the selection, use test_commands."
+		"Returns scope (none|graph|package|module|full), fail-closed risk, the tests (with reasons unless compact=true), and the widening/warnings sections that explain why " +
+		"the scope was widened. Pass compact=true (nulls the verbose per-test reasons/files arrays while keeping runner_paths and test_modules), text_only=true, or budget_tokens (fair waterFill cap) to cut token usage while keeping fail-closed scope, widening, warnings and counts. " +
+		"scope=full means run everything. To get runnable shell commands, use test_commands. " +
+		`Example: {"compact":true,"order":"fail_fast","text_only":true}`
 	descTestCommands = "After editing code: the commands that run only the tests affected by the change (default: merge-base with the " +
 		"default branch → working tree), one shell line each, to run from the repository root instead of the whole suite. " +
+		"Pass order=\"fail_fast\" to run previously_failed and 1-hop direct tests (diversified with RTP_add) before widened suites without dropping any test. " +
 		"scope=full returns no command and means run the whole test suite; scope=none means no test is affected. " +
-		"The widening section says why the scope was widened."
+		"The widening section says why the scope was widened. " +
+		`Example: {"order":"fail_fast","previously_failed":["go:pkg/auth"],"text_only":true}`
 	descDependents = "List the files that depend (transitively) on the given files, tests first, each with the dependency chain (unless compact=true), " +
-		"plus the test units reached. Pass compact=true to null the chain and reasons/files arrays on large fan-out queries (runner_paths and test_modules are kept) while keeping unresolved imports and counts. " +
-		"Use it before changing a file to see what the change can break. `unresolved` lists imports that could not be resolved " +
-		"and whose scope contains a queried file: they MAY also depend on it."
+		"plus the test units reached. Pass compact=true (nulls the chain and reasons/files arrays while keeping runner_paths and test_modules), text_only=true or budget_tokens (fair per-file waterFill cap) on large fan-out queries while keeping unresolved imports and counts. " +
+		"Note: dependents_of walks direct file graph nodes only; before editing manifests, configs, lockfiles or bgraph.toml [[rule]] targets, call impact_preview instead. " +
+		`Example: {"files":["src/core.ts","src/util.ts"],"compact":true,"budget_tokens":600}`
 	descExplain = "Explain why a test unit is selected, or where a changed file leads, for the change between base and head. " +
-		"Also returns the selection's scope and widening/warnings."
+		"Also returns the selection's scope and widening/warnings. " +
+		`Example: {"target":"src/app.test.ts","base":"HEAD"}`
 	descUnresolved = "List imports in the repository (or at rev) that bgraph could not resolve statically, filterable by class " +
 		"(unknown|dynamic|ambiguous|uncertain_scan) and path_prefix, each with its widening scope and a ready-to-paste bgraph.toml " +
-		"[[rule]], [[config]] or [[dynamic]] suggestion."
+		"[[rule]], [[config]] or [[dynamic]] suggestion. " +
+		`Example: {"class":"dynamic","path_prefix":"services/api/","limit":50}`
 	descRepoStatus = "Report repository health and index status: git HEAD and default base, bgraph.toml presence and validation, " +
 		"working-tree graph statistics, detected ecosystems and test runners, durable scan-cache warnings, and dynamic-layer record " +
-		"store status."
+		"store status. " +
+		`Example: {"eco":"go"}`
+	descImpactPreview = "Before editing, adding or deleting files: simulate the true fail-closed blast radius through bgraph's full selector " +
+		"and dynamic layer with zero disk mutation. Unlike dependents_of, impact_preview evaluates manifests, configs, lockfiles, global inputs, " +
+		"bgraph.toml [[rule]] targets and unresolved import scopes — returning scope, fail-closed risk (UNKNOWN|HIGH|MEDIUM|LOW), blast_share, " +
+		"triggered widening[], top reverse-dependency bottleneck hubs, and preview test commands. " +
+		`Example: {"files":["tsconfig.json","packages/core/src/index.ts"],"status":"M","order":"fail_fast","compact":true}`
 )
 
 // Specs returns the tool specs, in the order a server should list them.
@@ -88,6 +99,10 @@ func Specs() ([]ToolSpec, error) {
 		func() error {
 			in, out, err := schemas[RepoStatusInput, RepoStatusOutput]()
 			return add(ToolRepoStatus, descRepoStatus, in, out, err)
+		},
+		func() error {
+			in, out, err := schemas[ImpactPreviewInput, ImpactPreviewOutput]()
+			return add(ToolImpactPreview, descImpactPreview, in, out, err)
 		},
 	} {
 		if err := f(); err != nil {

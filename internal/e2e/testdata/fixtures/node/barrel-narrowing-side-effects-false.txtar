@@ -1,0 +1,22 @@
+Pure re-export barrel with package.json "sideEffects": false narrows runtime named imports to only the leaf module edited.
+-- base/package.json --
+{"name":"app","sideEffects":false,"devDependencies":{"vitest":"^5.0.0"}}
+-- base/src/index.ts --
+export { alpha } from './alpha'
+export { beta } from './beta'
+-- base/src/alpha.ts --
+export const alpha = 1
+-- base/src/beta.ts --
+export const beta = 2
+-- base/src/alpha.test.ts --
+import { alpha } from './index'
+export const a = alpha
+-- base/src/beta.test.ts --
+import { beta } from './index'
+export const b = beta
+-- head/src/alpha.ts --
+export const alpha = 99
+-- want --
+select src/alpha.test.ts
+noselect src/beta.test.ts
+scope graph

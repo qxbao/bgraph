@@ -48,12 +48,13 @@ const Name = "python"
 
 // Runner names of the units.
 const (
-	RunnerPytest = "pytest"
-	RunnerDjango = "django"
+	RunnerPytest   = "pytest"
+	RunnerDjango   = "django"
+	RunnerUnittest = "unittest"
 )
 
 // AnalyzerVersion: bump whenever the analysis rules change to invalidate stored analysis snapshots.
-const AnalyzerVersion = "python-6"
+const AnalyzerVersion = "python-7"
 
 // Eco is the Python ecosystem.
 type Eco struct {
@@ -100,7 +101,11 @@ type builder struct {
 	dyn     []rules.Dynamic // [[dynamic]] declarations
 	dynUsed []bool
 
-	hookCache map[string]bool // file -> names a pytest collection hook (collect.go)
+	hookCache           map[string]bool // file -> names a pytest collection hook (collect.go)
+	conftestDirs        map[string]bool
+	projHasPytest       map[string]bool
+	projImportsPytest   map[string]bool
+	projImportsUnittest map[string]bool
 }
 
 // moduleTriggers: the files the import system can load. A dynamic import (or a sys.path edit) can only ever load these, so a change to
@@ -127,7 +132,8 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 	b := &builder{t: t, sc: sc, a: a, fileSet: map[string]bool{}, pyDirs: map[string]bool{}, byLast: map[string][]string{},
 		markers: map[string]bool{}, cfgAt: map[string]*pytestCfg{}, cfgFor: map[string]*pytestCfg{}, rootSeen: map[string]bool{},
 		cache: map[string]resolved{}, seen: map[edgeKey]bool{}, projOf: map[string]string{}, initChain: map[string][]string{},
-		hookCache: map[string]bool{}}
+		hookCache: map[string]bool{}, conftestDirs: map[string]bool{}, projHasPytest: map[string]bool{},
+		projImportsPytest: map[string]bool{}, projImportsUnittest: map[string]bool{}}
 	if e.rules != nil {
 		b.dyn = e.rules.Dynamics
 		b.dynUsed = make([]bool, len(b.dyn))
@@ -248,11 +254,34 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 		}
 	}
 
+	// Per-project pytest declaration check (manifest/requirements owned by the project or an ancestor directory, plus pytest11 plugins).
+	allProjDirs := append([]string{"."}, markerDirs...)
+	for _, pd := range allProjDirs {
+		var pMeta []string
+		for _, m := range meta {
+			mdir := path.Dir(m)
+			if b.project(mdir) == pd || eco.Within(pd, mdir) {
+				pMeta = append(pMeta, m)
+			}
+		}
+		if loadDeclared(t, pMeta).isDeclared("pytest") {
+			b.projHasPytest[pd] = true
+			continue
+		}
+		for _, name := range []string{"pyproject.toml", "setup.cfg", "setup.py"} {
+			if p := path.Join(pd, name); t.Has(p) && len(pluginModules(t, p)) > 0 {
+				b.projHasPytest[pd] = true
+				break
+			}
+		}
+	}
+
 	// Scan everything and collect units; roots from tests, conftests and sys.path literals.
 	type fileInfo struct {
-		scan  model.ScanResult
-		unit  *unitInfo
-		isCnf bool
+		scan        model.ScanResult
+		unit        *unitInfo
+		isCnf       bool
+		hasUnittest bool
 	}
 	infos := make(map[string]*fileInfo, len(b.pyList))
 	for _, p := range b.pyList {
@@ -263,11 +292,17 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 		if err != nil {
 			return nil, fmt.Errorf("scan %s: %w", p, err)
 		}
-		fi := &fileInfo{scan: res, isCnf: path.Base(p) == "conftest.py"}
-		fi.unit = b.unitFor(p)
+		fi := &fileInfo{scan: res, isCnf: path.Base(p) == "conftest.py", hasUnittest: importsUnittest(res)}
 		infos[p] = fi
-		if fi.unit != nil || fi.isCnf {
-			b.addRoot(rootSpec{dir: b.insertionDir(p)})
+		proj := b.project(path.Dir(p))
+		if fi.isCnf {
+			b.conftestDirs[path.Dir(p)] = true
+		}
+		if importsPytest(res) {
+			b.projImportsPytest[proj] = true
+		}
+		if fi.hasUnittest {
+			b.projImportsUnittest[proj] = true
 		}
 		for _, im := range res.Imports {
 			if im.Kind == model.ImportSysPath && !im.Dynamic {
@@ -275,6 +310,13 @@ func (e *Eco) Analyze(ctx context.Context, t tree.Tree, sc eco.Scanner) (*eco.An
 					b.addRoot(rootSpec{dir: d})
 				}
 			}
+		}
+	}
+	for _, p := range b.pyList {
+		fi := infos[p]
+		fi.unit = b.unitFor(p, fi.hasUnittest)
+		if fi.unit != nil || fi.isCnf {
+			b.addRoot(rootSpec{dir: b.insertionDir(p)})
 		}
 	}
 	slices.SortFunc(b.roots, func(x, y rootSpec) int { return strings.Compare(x.key(), y.key()) })
@@ -559,7 +601,7 @@ type unitInfo struct {
 }
 
 // unitFor decides whether p is a test unit and how its runner is launched.
-func (b *builder) unitFor(p string) *unitInfo {
+func (b *builder) unitFor(p string, fileHasUnittest bool) *unitInfo {
 	dir := path.Dir(p)
 	base := path.Base(p)
 	if base == "conftest.py" {
@@ -589,6 +631,8 @@ func (b *builder) unitFor(p string) *unitInfo {
 	if !b.collectable(cfg, rel, rootdir) {
 		return nil
 	}
+	useUnittest := cfg == nil && !b.projHasPytest[proj] && !b.projImportsPytest[proj] &&
+		!b.hasConftestFor(dir, proj) && (fileHasUnittest || b.projImportsUnittest[proj])
 	isTest := false
 	for _, pat := range cfg.patterns() {
 		if fnmatchEx(pat, p) {
@@ -596,14 +640,68 @@ func (b *builder) unitFor(p string) *unitInfo {
 			break
 		}
 	}
+	if !isTest && useUnittest && fileHasUnittest && fnmatch("test*.py", base) {
+		isTest = true
+	}
 	if !isTest && !(cfg != nil && cfg.doctest && base != "setup.py" && base != "__main__.py") {
 		return nil
+	}
+	if useUnittest {
+		return &unitInfo{runner: RunnerUnittest}
 	}
 	u := &unitInfo{runner: RunnerPytest, cfg: cfg}
 	if cfg != nil {
 		u.config = cfg.file
 	}
 	return u
+}
+
+func (b *builder) hasConftestFor(dir, proj string) bool {
+	for cdir := range b.conftestDirs {
+		if eco.Within(dir, cdir) || b.project(cdir) == proj {
+			return true
+		}
+	}
+	return false
+}
+
+func importsPytest(res model.ScanResult) bool {
+	for _, im := range res.Imports {
+		if im.Kind == model.ImportPlugin {
+			return true
+		}
+		if im.Spec == "pytest" || strings.HasPrefix(im.Spec, "pytest.") ||
+			im.Spec == "_pytest" || strings.HasPrefix(im.Spec, "_pytest.") {
+			return true
+		}
+	}
+	return false
+}
+
+// importsUnittest reports whether a file imports stdlib `unittest` as a test framework (ignoring pure `unittest.mock` imports
+// commonly used inside pytest suites).
+func importsUnittest(res model.ScanResult) bool {
+	for _, im := range res.Imports {
+		if im.Dynamic || im.Kind == model.ImportMock {
+			continue
+		}
+		if im.Spec == "unittest" {
+			if im.Suffix == "" {
+				return true
+			}
+			for _, name := range strings.Split(im.Suffix, ",") {
+				name = strings.TrimSpace(name)
+				if name != "" && name != "mock" {
+					return true
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(im.Spec, "unittest.") && im.Spec != "unittest.mock" && !strings.HasPrefix(im.Spec, "unittest.mock.") {
+			return true
+		}
+	}
+	return false
 }
 
 // collectable applies norecursedirs, testpaths and --ignore to a file path relative to the rootdir.

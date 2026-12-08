@@ -106,6 +106,14 @@ Imports resolve as follows:
 
 Test-only imports stay on the unit: if `a_test.go` imports `c`, changing `c` selects `a`'s tests but not the importers of `a`.
 
+**Function-body symbol narrowing across downstream packages.** When every changed file in a Go package `P` (`go:P`) modifies
+only the bodies of non-method top-level functions (`func Foo(...) { ... }`), bgraph parses both base and head with `go/parser`,
+computes the intra-package call/identifier reachability closure to `P`'s exported functions, **always selects `go:P`'s own test
+unit**, and narrows direct and transitive downstream importing packages to those that reference at least one affected exported
+function of `P`. Any edit touching a method (`func (r T) M()`), `init()`, `var`/`const`/`type` declaration, function signature,
+import, build constraint, `//go:embed`, `cgo`, `reflect`, `unsafe`, dot-import (`import .`), or non-`.go` file fails closed to
+full package-level propagation across all importers of `P`.
+
 Build constraints (`//go:build`, `+build`) and `_GOOS`/`_GOARCH` file suffixes are ignored: every file counts, so the graph is the
 union of every configuration.
 
@@ -215,7 +223,9 @@ Go has no `[[dynamic]]` or `[[config]]` declarations. See [configuration](../con
 
 ## Known gaps and over-selection
 
-- **Package granularity**: any change to a package runs all its tests, and every package that imports it (transitively).
+- **Package granularity for structural and method edits**: any change to a package runs all of its own tests; edits to methods,
+  types, `var`/`const`, `init()`, or signatures propagate to every package that imports it (transitively), whereas pure
+  non-method top-level function body edits narrow downstream importers to callers of the affected exported functions.
 - **Union of configurations**: build constraints and GOOS/GOARCH suffixes are ignored, so packages whose files are all excluded on
   the current platform are still units and can be selected.
 - **Ambiguous import paths**: a path claimed by several modules or `replace` targets depends on all of them.

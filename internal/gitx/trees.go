@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/qxbao/bgraph/internal/glob"
 	"github.com/qxbao/bgraph/internal/tree"
 )
 
@@ -23,17 +24,18 @@ var (
 func joinRoot(root, p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
 
 // pathSet holds the shared part: the sorted file list (symbolic links followed, see tree.Linker), the set of ancestor directories,
-// a case-insensitive lookup table, and the raw entries (links as entries, not followed).
+// a lazily-built case-insensitive lookup table, and the raw entries (links as entries, not followed).
 type pathSet struct {
 	*tree.LinkView
-	entries []string // every entry except gitlinks, links included, sorted
-	dirs    map[string]bool
-	fold    map[string][]string
+	entries  []string // every entry except gitlinks, links included, sorted
+	dirs     map[string]bool
+	foldOnce sync.Once
+	fold     map[string][]string
 }
 
-// newPathSet takes a list (sorted in place) of distinct entries, the targets of those that are symbolic links, and the entry
-// membership test.
-func newPathSet(entries []string, links map[string]string, isEntry func(string) bool) pathSet {
+// initPathSet initializes ps in place from a list (sorted in place) of distinct entries, the targets of those that are symbolic
+// links, and the entry membership test. The case-folded lookup map is built lazily on the first FoldLookup call.
+func initPathSet(ps *pathSet, entries []string, links map[string]string, isEntry func(string) bool) {
 	slices.Sort(entries)
 	regular := entries
 	if len(links) > 0 {
@@ -50,26 +52,42 @@ func newPathSet(entries []string, links map[string]string, isEntry func(string) 
 	}
 	lv := tree.FollowLinks(regular, isRegular, links)
 	files := lv.Files()
-	ps := pathSet{LinkView: lv, entries: entries, dirs: map[string]bool{}, fold: make(map[string][]string, len(files))}
+	dirs := map[string]bool{}
 	if len(files) > 0 {
-		ps.dirs["."] = true
+		dirs["."] = true
 	}
 	for _, p := range files {
-		for d := path.Dir(p); d != "." && !ps.dirs[d]; d = path.Dir(d) {
-			ps.dirs[d] = true
+		for d := path.Dir(p); d != "." && !dirs[d]; d = path.Dir(d) {
+			dirs[d] = true
 		}
-		k := strings.ToLower(p)
-		ps.fold[k] = append(ps.fold[k], p) // files is sorted, so each list is sorted too
 	}
-	return ps
+	ps.LinkView = lv
+	ps.entries = entries
+	ps.dirs = dirs
 }
 
 func (ps *pathSet) Has(p string) bool   { _, ok := ps.Real(p); return ok }
 func (ps *pathSet) IsDir(p string) bool { return ps.dirs[p] }
 
 // Entries returns every entry (symbolic links as entries, not followed; no gitlinks), sorted.
-func (ps *pathSet) Entries() []string            { return ps.entries }
-func (ps *pathSet) FoldLookup(p string) []string { return ps.fold[strings.ToLower(p)] }
+func (ps *pathSet) Entries() []string { return ps.entries }
+
+// FoldLookup returns files matching p ignoring case (sorted). The lookup map is built lazily once on first call.
+func (ps *pathSet) FoldLookup(p string) []string {
+	ps.foldOnce.Do(func() {
+		files := ps.Files()
+		if len(files) == 0 {
+			return
+		}
+		m := make(map[string][]string, len(files))
+		for _, f := range files {
+			k := strings.ToLower(f)
+			m[k] = append(m[k], f) // Files() is sorted, so each list is sorted too
+		}
+		ps.fold = m
+	})
+	return ps.fold[strings.ToLower(p)]
+}
 
 func notExist(op, p string) error { return &fs.PathError{Op: op, Path: p, Err: fs.ErrNotExist} }
 
@@ -92,7 +110,7 @@ type WorkTree struct {
 	subs []string
 }
 
-func buildWorkTree(root string, idx []indexEntry, ls lsFiles, diff []ChangedFile) *WorkTree {
+func buildWorkTree(root string, idx []indexEntry, ls lsFiles, diff []ChangedFile, excludedPats []*glob.Pattern) *WorkTree {
 	ents := make(map[string]*wtEntry, len(idx)+len(ls.untracked))
 	var subs []string
 	conflicted := map[string]bool{}
@@ -132,9 +150,42 @@ func buildWorkTree(root string, idx []indexEntry, ls lsFiles, diff []ChangedFile
 		}
 	}
 	// The working tree's mode wins over the index's (an unstaged file ↔ symlink type change): the diff against the base reports it.
+	// Also mark entries whose working-tree content differs from the index (zero new-OID in diff --raw) as dirty, so tracked
+	// modifications under [index] exclude pathspecs still hash fresh disk content.
 	for _, f := range diff {
-		if e, ok := ents[f.Path]; ok && (f.NewMode == "100644" || f.NewMode == "100755" || f.NewMode == tree.ModeSymlink) {
-			e.mode = f.NewMode
+		if e, ok := ents[f.Path]; ok {
+			if f.NewMode == "100644" || f.NewMode == "100755" || f.NewMode == tree.ModeSymlink {
+				e.mode = f.NewMode
+			}
+			if f.wtDirty && f.Status != 'D' {
+				e.dirty = true
+			}
+		}
+	}
+	// When git status skipped [index] exclude pathspecs, ensure any tracked index entry matching those
+	// globs still reflects working-tree deletions and lazily hashes disk content on Key() (even when
+	// base != HEAD caused git diff --raw to omit a file reverted to base content).
+	if len(excludedPats) > 0 {
+		for _, ie := range idx {
+			e, ok := ents[ie.path]
+			if !ok {
+				continue
+			}
+			matched := false
+			for _, gp := range excludedPats {
+				if gp.Match(ie.path) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			if lstatMissing(root, ie.path) {
+				delete(ents, ie.path)
+			} else {
+				e.dirty = true
+			}
 		}
 	}
 	for _, p := range ls.untracked {
@@ -172,7 +223,9 @@ func buildWorkTree(root string, idx []indexEntry, ls lsFiles, diff []ChangedFile
 	}
 	slices.Sort(subs)
 	subs = slices.Compact(subs)
-	return &WorkTree{pathSet: newPathSet(files, links, func(p string) bool { _, ok := ents[p]; return ok }), root: root, ents: ents, subs: subs}
+	wt := &WorkTree{root: root, ents: ents, subs: subs}
+	initPathSet(&wt.pathSet, files, links, func(p string) bool { _, ok := ents[p]; return ok })
+	return wt
 }
 
 // readLinkTarget reads the target of the symbolic link p from disk: the link itself when the checkout made one, otherwise the
@@ -315,7 +368,7 @@ func (r *Repo) CommitTree(ctx context.Context, rev string) (*CommitTree, error) 
 		}
 	}
 	slices.Sort(t.subs)
-	t.pathSet = newPathSet(files, links, func(p string) bool { _, ok := t.ents[p]; return ok })
+	initPathSet(&t.pathSet, files, links, func(p string) bool { _, ok := t.ents[p]; return ok })
 	return t, nil
 }
 

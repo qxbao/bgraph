@@ -29,6 +29,9 @@ func TestPerRunner(t *testing.T) {
 		{"mocha", sel("mocha", ".", "t/a.js"), [][]string{{"npx", "mocha", "t/a.js"}}},
 		{"ava", sel("ava", ".", "t/a.js"), [][]string{{"npx", "ava", "t/a.js"}}},
 		{"node-test", sel("node-test", ".", "t/a.test.js"), [][]string{{"node", "--test", "t/a.test.js"}}},
+		{"bun regex-safe paths", sel("bun", ".", "src/a.test.ts", "src/routes/[id]/(auth)/c++.test.ts", "-flag/x.test.ts"),
+			[][]string{{"bun", "test", `[-]` + `flag[\\/]x\.test\.ts`, `src[\\/]a\.test\.ts`, `src[\\/]routes[\\/]\[id\][\\/]\(auth\)[\\/]c\+\+\.test\.ts`}}},
+		{"bun outside project falls back", sel("bun", "packages/a", "other/x.test.ts"), [][]string{{"bun", "test"}}},
 		{"playwright regex", sel("playwright", ".", "e2e/a.spec.ts", "e2e/c++.spec.ts"), [][]string{{"npx", "playwright", "test", `e2e[\\/]a\.spec\.ts`, `e2e[\\/]c\+\+\.spec\.ts`}}},
 		{"project-relative + windows slashes", sel("vitest", "packages/x", `packages\x\src\a.test.ts`), [][]string{{"npx", "vitest", "run", "src/a.test.ts"}}},
 		{"special chars vitest", sel("vitest", ".", "src/a b (1).test.ts"), [][]string{{"npx", "vitest", "run", "src/a b (1).test.ts"}}},
@@ -143,5 +146,25 @@ func TestGroupsByProjectRunner(t *testing.T) {
 	p, _ := Commands(s, Options{})
 	if len(p.Commands) != 2 || p.Commands[0].Project != "a" || p.Commands[1].Project != "b" {
 		t.Fatalf("%+v", p.Commands)
+	}
+}
+
+func TestSameProjectMultiRunnerCoexistence(t *testing.T) {
+	s := model.Selection{Scope: model.TierGraph, Tests: []model.SelectedTest{
+		{Unit: "src/math.test.ts", Project: ".", Runner: "vitest", Files: []string{"src/math.test.ts"}},
+		{Unit: "e2e/checkout.spec.ts", Project: ".", Runner: "playwright", Files: []string{"e2e/checkout.spec.ts"}},
+	}}
+	p, err := Commands(s, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Commands) != 2 {
+		t.Fatalf("expected 2 commands (playwright + vitest), got %+v", p.Commands)
+	}
+	if p.Commands[0].Runner != "playwright" || !reflect.DeepEqual(p.Commands[0].Argv, []string{"npx", "playwright", "test", `e2e[\\/]checkout\.spec\.ts`}) {
+		t.Errorf("playwright command = %+v", p.Commands[0])
+	}
+	if p.Commands[1].Runner != "vitest" || !reflect.DeepEqual(p.Commands[1].Argv, []string{"npx", "vitest", "run", "src/math.test.ts"}) {
+		t.Errorf("vitest command = %+v", p.Commands[1])
 	}
 }

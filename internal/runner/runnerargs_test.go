@@ -387,6 +387,90 @@ func TestRunnerArgsAndEnvPlacementAcrossEcosystems(t *testing.T) {
 			t.Errorf("cpp fast ctest step: %+v", cp.Commands[2])
 		}
 	})
+
+	t.Run("zig_elixir_sbt_mill_and_cargo_classfilter", func(t *testing.T) {
+		sel := model.Selection{
+			Scope: model.TierGraph,
+			Tests: []model.SelectedTest{
+				{
+					Unit: "zig:pkg::build:test", Project: "pkg", Runner: "zig-build", Package: "test",
+					RunnerArgs: []string{"-Doptimize=ReleaseSafe"}, RunnerEnv: []string{"ZIG_GLOBAL_CACHE_DIR=/tmp/zc"},
+				},
+				{
+					Unit: "zig:pkg::test:src/math.zig", Project: "pkg", Runner: "zig-test", Package: "src/math.zig",
+					RunnerArgs: []string{"-OReleaseSafe", "--", "--summary", "all"}, RunnerEnv: []string{"ZIG_ENV=1"},
+				},
+				{
+					Unit: "apps/core/test/math_test.exs", Project: "apps/core", Runner: "mix",
+					Files:      []string{"apps/core/test/math_test.exs"},
+					RunnerArgs: []string{"--trace"}, RunnerEnv: []string{"MIX_ENV=test"},
+				},
+				{
+					Unit: "jvm:sbt:.:core", Project: "core", Runner: "sbt", Package: "core", Config: "build.sbt",
+					RunnerArgs: []string{"--batch"}, RunnerEnv: []string{"SBT_OPTS=-Xmx2g"},
+				},
+				{
+					Unit: "jvm:mill:.:api", Project: "api", Runner: "mill", Package: "api", Config: "build.mill",
+					RunnerArgs: []string{"--no-server"}, RunnerEnv: []string{"MILL_OPTS=-Xmx1g"},
+				},
+				{
+					Unit: "crates/a::lib", Project: "crates/a", Runner: "cargo", Package: "a",
+					ClassFilter: true, Classes: []string{"math::tests::add"},
+					RunnerArgs: []string{"--features", "fast", "--", "--nocapture"}, RunnerEnv: []string{"RUST_LOG=info"},
+				},
+				{
+					Unit: "crates/b::lib", Project: "crates/b", Runner: "cargo", Package: "b",
+					ClassFilter: true, Classes: nil,
+					RunnerArgs: []string{"--all-features", "--", "--nocapture"}, RunnerEnv: []string{"RUST_BACKTRACE=1"},
+				},
+			},
+		}
+		p, err := Commands(sel, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]Command{}
+		for _, c := range p.Commands {
+			got[c.Runner+"@"+c.Project] = c
+		}
+		if c := got["zig-build@pkg"]; !reflect.DeepEqual(c.Argv, []string{"zig", "build", "test", "-Doptimize=ReleaseSafe"}) ||
+			!reflect.DeepEqual(c.Env, []string{"ZIG_GLOBAL_CACHE_DIR=/tmp/zc"}) {
+			t.Errorf("zig-build: %+v", c)
+		}
+		if c := got["zig-test@pkg"]; !reflect.DeepEqual(c.Argv, []string{"zig", "test", "src/math.zig", "-OReleaseSafe", "--", "--summary", "all"}) ||
+			!reflect.DeepEqual(c.Env, []string{"ZIG_ENV=1"}) {
+			t.Errorf("zig-test: %+v", c)
+		}
+		if c := got["mix@apps/core"]; !reflect.DeepEqual(c.Argv, []string{"mix", "test", "--trace", "test/math_test.exs"}) ||
+			!reflect.DeepEqual(c.Env, []string{"MIX_ENV=test"}) {
+			t.Errorf("mix: %+v", c)
+		}
+		if c := got["sbt@."]; !reflect.DeepEqual(c.Argv, []string{"sbt", "--batch", "core/test"}) ||
+			!reflect.DeepEqual(c.Env, []string{"SBT_OPTS=-Xmx2g"}) {
+			t.Errorf("sbt: %+v", c)
+		}
+		if c := got["mill@."]; !reflect.DeepEqual(c.Argv, []string{"mill", "--no-server", "api.test"}) ||
+			!reflect.DeepEqual(c.Env, []string{"MILL_OPTS=-Xmx1g"}) {
+			t.Errorf("mill: %+v", c)
+		}
+		if c := got["cargo@crates/a"]; !reflect.DeepEqual(c.Argv, []string{"cargo", "test", "-p", "a", "--lib", "--features", "fast", "--", "--exact", "math::tests::add", "--nocapture"}) ||
+			!reflect.DeepEqual(c.Env, []string{"RUST_LOG=info"}) {
+			t.Errorf("cargo filtered: %+v", c)
+		}
+		if c := got["cargo@crates/b"]; !reflect.DeepEqual(c.Argv, []string{"cargo", "test", "-p", "b", "--lib", "--no-run", "--all-features"}) ||
+			!reflect.DeepEqual(c.Env, []string{"RUST_BACKTRACE=1"}) {
+			t.Errorf("cargo no-run: %+v", c)
+		}
+		raw, err := Commands(sel, Options{NoRunnerArgs: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range raw.Commands {
+			if len(c.Env) != 0 {
+				t.Errorf("NoRunnerArgs kept env on %+v", c)
+			}
+		}
+	})
 }
 
 // TestRunnerArgsReviewFixes pins the runner_args handling fixed after review: go test terminators, the dotnet build-only

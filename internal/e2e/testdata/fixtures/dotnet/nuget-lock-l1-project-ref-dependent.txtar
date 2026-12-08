@@ -1,0 +1,59 @@
+NuGet packages.lock.json resolved version bump selects owning project and ProjectReference dependents, skipping unrelated projects.
+-- base/src/Lib/Lib.csproj --
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+</Project>
+-- base/src/Lib/Lib.cs --
+public class Lib {}
+-- base/src/Lib/packages.lock.json --
+{
+  "version": 1,
+  "dependencies": {
+    "net8.0": {
+      "Serilog": {
+        "type": "Direct",
+        "requested": "[3.1.1, )",
+        "resolved": "3.1.1",
+        "contentHash": "sha512-s1"
+      }
+    }
+  }
+}
+-- base/tests/Lib.Tests/Lib.Tests.csproj --
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit" Version="2.7.0" />
+    <ProjectReference Include="..\..\src\Lib\Lib.csproj" />
+  </ItemGroup>
+</Project>
+-- base/tests/Lib.Tests/LibTests.cs --
+public class LibTests {}
+-- base/tests/Other.Tests/Other.Tests.csproj --
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit" Version="2.7.0" />
+  </ItemGroup>
+</Project>
+-- base/tests/Other.Tests/OtherTests.cs --
+public class OtherTests {}
+-- head/src/Lib/packages.lock.json --
+{
+  "version": 1,
+  "dependencies": {
+    "net8.0": {
+      "Serilog": {
+        "type": "Direct",
+        "requested": "[3.1.1, )",
+        "resolved": "3.1.2",
+        "contentHash": "sha512-s2"
+      }
+    }
+  }
+}
+-- want --
+notfull
+widen lock_changed
+select dotnet:tests/Lib.Tests/Lib.Tests.csproj
+noselect dotnet:tests/Other.Tests/Other.Tests.csproj

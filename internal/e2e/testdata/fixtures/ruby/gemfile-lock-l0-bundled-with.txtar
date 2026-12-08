@@ -1,0 +1,61 @@
+Gemfile.lock BUNDLED WITH change fails closed to L0 and widens all Ruby projects under the lockfile directory.
+-- base/Gemfile --
+source "https://rubygems.org"
+gem "billing", path: "engines/billing"
+gem "reporting", path: "engines/reporting"
+-- base/spec/root_spec.rb --
+x = 1
+-- base/engines/billing/billing.gemspec --
+Gem::Specification.new { |s| s.name = "billing" }
+-- base/engines/billing/spec/billing_spec.rb --
+x = 1
+-- base/engines/reporting/reporting.gemspec --
+Gem::Specification.new { |s| s.name = "reporting" }
+-- base/engines/reporting/spec/reporting_spec.rb --
+x = 1
+-- base/Gemfile.lock --
+PATH
+  remote: engines/billing
+  specs:
+    billing (0.1.0)
+
+PATH
+  remote: engines/reporting
+  specs:
+    reporting (0.1.0)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  billing!
+  reporting!
+
+BUNDLED WITH
+   2.5.6
+-- head/Gemfile.lock --
+PATH
+  remote: engines/billing
+  specs:
+    billing (0.1.0)
+
+PATH
+  remote: engines/reporting
+  specs:
+    reporting (0.1.0)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  billing!
+  reporting!
+
+BUNDLED WITH
+   2.5.7
+-- want --
+notfull
+widen lock_changed
+select spec/root_spec.rb
+select engines/billing/spec/billing_spec.rb
+select engines/reporting/spec/reporting_spec.rb

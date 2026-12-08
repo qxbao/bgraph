@@ -153,6 +153,8 @@ type Params struct {
 	Records        []dynamic.Record
 	Base, Head     tree.Tree
 	UnitEco        map[string]string
+	// ArtifactRoots overrides DefaultArtifactRoots when verifying portable external artifact keys.
+	ArtifactRoots *ArtifactRoots
 }
 
 // unitDir returns the module directory of a selected JVM unit ("." for the root).
@@ -195,6 +197,10 @@ func Narrow(sel model.Selection, p Params) model.Selection {
 	out := sel
 	out.Tests = slices.Clone(sel.Tests)
 	out.Narrowed = slices.Clone(sel.Narrowed)
+	roots := DefaultArtifactRoots(nil)
+	if p.ArtifactRoots != nil {
+		roots = *p.ArtifactRoots
+	}
 	removedTotal := 0
 	var scalaDirs map[string]bool // nonNarrowableDirs of base and head, computed on first use
 	for i, t := range out.Tests {
@@ -265,7 +271,7 @@ func Narrow(sel model.Selection, p Params) model.Selection {
 				run[c] = true
 				continue
 			}
-			if dynamic.Usable(r, nil, bp) != "" || len(r.Artifacts) == 0 || ArtifactsUnchanged(r.Artifacts) != "" {
+			if dynamic.Usable(r, nil, bp) != "" || len(r.Artifacts) == 0 || ArtifactsUnchangedWithRoots(r.Artifacts, roots) != "" {
 				run[c] = true // not usable: incomplete, failed, stale, or an external artifact missing or changed
 				continue
 			}

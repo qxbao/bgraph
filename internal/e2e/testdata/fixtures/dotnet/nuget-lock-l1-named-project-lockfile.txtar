@@ -1,0 +1,40 @@
+Project-specific <Project>.packages.lock.json bump selects only the named project in a shared directory and its dependents.
+-- base/src/Shared/Alpha.csproj --
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+</Project>
+-- base/src/Shared/Beta.csproj --
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+</Project>
+-- base/src/Shared/alpha.packages.lock.json --
+{
+  "version": 1,
+  "dependencies": {
+    "net8.0": {
+      "Serilog": {
+        "type": "Direct",
+        "resolved": "3.1.1",
+        "contentHash": "sha512-s1"
+      }
+    }
+  }
+}
+-- head/src/Shared/alpha.packages.lock.json --
+{
+  "version": 1,
+  "dependencies": {
+    "net8.0": {
+      "Serilog": {
+        "type": "Direct",
+        "resolved": "3.1.2",
+        "contentHash": "sha512-s2"
+      }
+    }
+  }
+}
+-- want --
+notfull
+widen lock_changed
+select dotnet:src/Shared/Alpha.csproj
+noselect dotnet:src/Shared/Beta.csproj

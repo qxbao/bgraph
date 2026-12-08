@@ -8,6 +8,7 @@ import (
 	"github.com/qxbao/bgraph/internal/dynamic"
 	"github.com/qxbao/bgraph/internal/dynamic/dartdyn"
 	"github.com/qxbao/bgraph/internal/dynamic/dotnetdyn"
+	"github.com/qxbao/bgraph/internal/dynamic/elixirdyn"
 	"github.com/qxbao/bgraph/internal/dynamic/godyn"
 	"github.com/qxbao/bgraph/internal/dynamic/jvmdyn"
 	"github.com/qxbao/bgraph/internal/dynamic/nodedyn"
@@ -19,6 +20,7 @@ import (
 	"github.com/qxbao/bgraph/internal/rules"
 	"github.com/qxbao/bgraph/internal/selector"
 	"github.com/qxbao/bgraph/internal/tree"
+	"github.com/qxbao/bgraph/internal/urts"
 )
 
 // DynamicMode switches the dynamic layer (docs/dynamic-layer.md) for one selection.
@@ -92,6 +94,9 @@ func (ix *Index) ecoEnv(ctx context.Context, eco string, rf *rules.File, t tree.
 	case dartdyn.Eco:
 		// Dart/Flutter records carry the environment of their package (its .dart_tool/package_config.json and runner): see dartUnitEnvs.
 		return "", dartdyn.CollectorID, errors.New("dart environments are per package")
+	case elixirdyn.Eco:
+		// Elixir records carry the portable environment of their Mix project (Elixir/OTP + mix.exs/mix.lock/config/*.exs): see elixirUnitEnvs.
+		return "", elixirdyn.CollectorID, errors.New("elixir environments are per project")
 	}
 	return "", "", errors.New("no dynamic layer for ecosystem " + eco)
 }
@@ -171,6 +176,10 @@ func (ix *Index) applyDynamic(ctx context.Context, ch Change, in selector.Input,
 			sel = ix.applyDartTests(ctx, in, res, sel) // per-test-file Dart/Flutter layer (docs/dynamic-layer.md §14)
 			continue
 		}
+		if eco == elixirdyn.Eco {
+			sel = ix.applyElixirTests(ctx, in, res, sel) // per-test-file Elixir BEAM :cover layer
+			continue
+		}
 		candidate := false
 		for _, t := range sel.Tests {
 			if t.Widened && res.UnitEco[t.Unit] == eco {
@@ -192,7 +201,8 @@ func (ix *Index) applyDynamic(ctx context.Context, ch Change, in selector.Input,
 				BaseRole: roles[0], HeadRole: roles[1], Global: c.Global, Claimed: len(c.Claimed) > 0,
 				Declared: dynamic.Declared(in.Rules, c.Path), Rule: c.Rule, Referenced: c.Dependents, OtherRole: other, Linked: c.Linked})
 		}
-		if why := dynamic.Guard(sel, changes, eco); why != "" {
+		configDiffs := computeURTSConfigDiffs(changes, in.BaseTree, in.HeadTree)
+		if why := dynamic.GuardWithConfigs(sel, changes, eco, configDiffs); why != "" {
 			sel = dynamic.Skip(sel, eco, why)
 			continue
 		}
@@ -220,6 +230,7 @@ func (ix *Index) applyDynamic(ctx context.Context, ch Change, in selector.Input,
 		recs = rekey(recs, ix.selectedKeys(in.Rules, sel.Tests), func(string) string { return env }) // runner arguments (runnerargs.go)
 		bt := in.BaseTree
 		sel = dynamic.Narrow(sel, changes, dynamic.Params{Eco: eco, Collector: collector, Env: env, Records: recs, UnitEco: res.UnitEco,
+			ConfigDiffs: configDiffs,
 			BaseOID: func(p string) string {
 				if !bt.Has(p) {
 					return ""
@@ -239,4 +250,35 @@ func (ix *Index) applyDynamic(ctx context.Context, ch Change, in selector.Input,
 		})
 	}
 	return sel
+}
+
+// computeURTSConfigDiffs computes parameter-level diffs Δ_params for modified declarative config files.
+// Non-matching files return in O(1); any parse error, unreadable file, or empty Δ_params omits the file so GuardWithConfigs fails closed.
+func computeURTSConfigDiffs(changes []dynamic.Change, base, head tree.Tree) map[string][]string {
+	if base == nil || head == nil {
+		return nil
+	}
+	var out map[string][]string
+	for _, c := range changes {
+		if c.Status != 'M' || c.OldMode != c.NewMode || c.Linked || c.Global || c.Claimed || c.Declared || c.Rule {
+			continue
+		}
+		if !urts.Supported(c.Path) {
+			continue
+		}
+		bb, err1 := base.Read(c.Path)
+		hb, err2 := head.Read(c.Path)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		diff, err := urts.Diff(c.Path, bb, hb)
+		if err != nil || len(diff.ChangedKeys) == 0 {
+			continue
+		}
+		if out == nil {
+			out = map[string][]string{}
+		}
+		out[c.Path] = diff.ChangedKeys
+	}
+	return out
 }

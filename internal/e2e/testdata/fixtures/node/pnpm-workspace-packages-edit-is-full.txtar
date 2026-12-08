@@ -1,0 +1,27 @@
+pnpm-workspace.yaml editing packages globs still fails closed to TierFull global_input even when pnpm-lock.yaml is present.
+-- base/package.json --
+{"name":"root","private":true,"devDependencies":{"vitest":"^1.0.0"}}
+-- base/pnpm-workspace.yaml --
+packages:
+  - "packages/*"
+-- base/packages/a/package.json --
+{"name":"a"}
+-- base/packages/a/test/a.test.ts --
+export {}
+-- base/packages/b/package.json --
+{"name":"b"}
+-- base/packages/b/test/b.test.ts --
+export {}
+-- base/pnpm-lock.yaml --
+lockfileVersion: '9.0'
+importers:
+  .: {}
+packages: {}
+snapshots: {}
+-- head/pnpm-workspace.yaml --
+packages:
+  - "packages/*"
+  - "apps/*"
+-- want --
+full
+widen global_input

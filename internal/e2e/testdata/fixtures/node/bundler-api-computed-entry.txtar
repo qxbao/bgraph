@@ -1,0 +1,29 @@
+A bundle-size test builds the library through esbuild from a source string computed at run time (es-toolkit's
+benchmarks/bundle-size, zod's treeshake test): no import edge reaches the library, so the helper importing the bundler
+depends on every file of the repository. A test that does not reach a bundler is not selected.
+-- base/package.json --
+{"name":"lib","private":true,"workspaces":["benchmarks"],"exports":{".":"./src/index.ts"},"devDependencies":{"vitest":"^3.0.0","esbuild":"^0.25.0"}}
+-- base/src/index.ts --
+export { find } from './find'
+-- base/src/find.ts --
+export const find = (xs: number[], f: (x: number) => boolean) => xs.find(f)
+-- base/src/other.ts --
+export const other = 1
+-- base/src/other.test.ts --
+import { other } from './other'
+-- base/benchmarks/package.json --
+{"name":"benchmarks","private":true,"devDependencies":{"lib":"workspace:*","esbuild":"^0.25.0"}}
+-- base/benchmarks/utils/getBundleSize.ts --
+import esbuild from 'esbuild'
+export async function getBundleSize(pkg: string, name: string) {
+  const r = await esbuild.build({ stdin: { contents: `import { ${name} } from "${pkg}"`, resolveDir: import.meta.dirname }, bundle: true, write: false })
+  return r.outputFiles[0].contents.byteLength
+}
+-- base/benchmarks/find.spec.ts --
+import { getBundleSize } from './utils/getBundleSize'
+-- head/src/find.ts --
+export const find = (xs: number[], f: (x: number) => boolean) => xs.find((x) => !f(x))
+-- want --
+select benchmarks/find.spec.ts
+noselect src/other.test.ts
+widen dynamic_import

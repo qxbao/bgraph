@@ -18,8 +18,8 @@ import (
 
 // Eco is the Zig ecosystem.
 type Eco struct {
-	mu       sync.Mutex
-	projects map[tree.Tree]map[string]*project // parsed projects per tree (read-only once built), for Analyze and ClassifyChange
+	mu    sync.Mutex
+	cache map[tree.Tree]map[string]*project // parsed projects per tree (read-only once built), for Analyze and ClassifyChange
 }
 
 func New() *Eco              { return &Eco{} }
@@ -32,17 +32,17 @@ func (e *Eco) projectsOf(t tree.Tree) map[string]*project {
 		return nil
 	}
 	e.mu.Lock()
-	ps, ok := e.projects[t]
+	ps, ok := e.cache[t]
 	e.mu.Unlock()
 	if ok {
 		return ps
 	}
 	ps = loadProjects(t)
 	e.mu.Lock()
-	if e.projects == nil || len(e.projects) >= 8 {
-		e.projects = map[tree.Tree]map[string]*project{}
+	if e.cache == nil || len(e.cache) >= 8 {
+		e.cache = map[tree.Tree]map[string]*project{}
 	}
-	e.projects[t] = ps
+	e.cache[t] = ps
 	e.mu.Unlock()
 	return ps
 }
@@ -983,7 +983,7 @@ func relToDir(dir, f string) string {
 	up := ""
 	for d := dir; d != "."; d = path.Dir(d) {
 		if rest, ok := strings.CutPrefix(f, d+"/"); ok {
-			return up + "../" + rest
+			return up + rest
 		}
 		up += "../"
 	}
