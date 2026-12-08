@@ -383,6 +383,9 @@ func auditDartSource(file string, src []byte, root string, pc *PackageConfig, ex
 				if denied {
 					continue
 				}
+				if pc.FrameworkPackage(pkgName) {
+					continue
+				}
 				if abs, ok := pc.ResolvePackageURI(u); ok {
 					if rel := RepoRel(root, abs); rel != "" {
 						extraRepo = append(extraRepo, rel)
@@ -508,6 +511,9 @@ func walkExternalPackage(entryAbs, pkgName string, pc *PackageConfig) string {
 						}
 					}
 					if safeExternalDartImports[lowRest] {
+						continue
+					}
+					if next, _, _ := strings.Cut(lowRest, "/"); pc.FrameworkPackage(next) {
 						continue
 					}
 					nextAbs, ok := pc.ResolvePackageURI(u)

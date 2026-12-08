@@ -439,11 +439,40 @@ func immutablePackageDir(name string, parts []string) bool {
 			return true
 		}
 	}
-	if flutterSDKPackages[name] && n >= 2 && parts[n-1] == name &&
-		(parts[n-2] == "packages" || n >= 4 && parts[n-4] == "bin" && parts[n-3] == "cache" && parts[n-2] == "pkg") {
-		return true
+	return flutterSDKPackageDir(name, parts)
+}
+
+// flutterSDKPackageDir reports whether the package directory (path segments) is the Flutter SDK's own copy of package name.
+func flutterSDKPackageDir(name string, parts []string) bool {
+	n := len(parts)
+	return flutterSDKPackages[name] && n >= 2 && parts[n-1] == name &&
+		(parts[n-2] == "packages" || n >= 4 && parts[n-4] == "bin" && parts[n-3] == "cache" && parts[n-2] == "pkg")
+}
+
+// frameworkPackages are the Flutter SDK packages a widget test runs on. Their transitive audit would always fail: the framework
+// itself defines rootBundle/AssetBundle and uses dart:io. Their reads are of the app's declared assets, fonts and goldens, which
+// the layer covers elsewhere: a changed asset or other non-Dart file refuses narrowing (Guard), a declared asset is a
+// <flutter-assets> edge that keeps the tests reaching it (Tainted), and repository code naming rootBundle, AssetBundle or a
+// golden comparator is caught by flutterAssetIdents. flutter_driver, integration_test and flutter_goldens stay audited.
+var frameworkPackages = map[string]bool{
+	"flutter": true, "flutter_test": true, "flutter_localizations": true, "flutter_web_plugins": true, "sky_engine": true,
+}
+
+// FrameworkPackage reports whether package name resolves to the Flutter SDK's own copy of a framework package (not a path or
+// pub cache package that merely uses the name).
+func (pc *PackageConfig) FrameworkPackage(name string) bool {
+	if pc == nil || !frameworkPackages[name] {
+		return false
 	}
-	return false
+	e := pc.byName[name]
+	if e == nil {
+		return false
+	}
+	dir := e.rootDir
+	if ev, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = ev
+	}
+	return flutterSDKPackageDir(name, strings.Split(strings.Trim(filepath.ToSlash(dir), "/"), "/"))
 }
 
 // Limits of dirDigest: a path dependency larger than this is refused rather than hashed on every selection.

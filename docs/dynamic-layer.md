@@ -1900,9 +1900,9 @@ recorded `.dart` file in `deps`:
 - references Flutter asset or golden APIs (`rootBundle`, `AssetBundle`, `PlatformAssetBundle`, `NetworkAssetBundle`,
   `DefaultAssetBundle`, `matchesGoldenFile`, `goldenFileComparator`, `LocalFileComparator`);
 - imports an external `package:` URI outside the minimal test-harness allowlist (`package:test/test.dart`, `test/expect.dart`,
-  `test/scaffolding.dart`, `flutter_test/flutter_test.dart`, `matcher/matcher.dart`, `checks/checks.dart`) that either cannot
-  be resolved and audited transitively via `.dart_tool/package_config.json` or transitively reaches any of the unobserved
-  constructs above;
+  `test/scaffolding.dart`, `flutter_test/flutter_test.dart`, `matcher/matcher.dart`, `checks/checks.dart`) and outside the
+  Flutter SDK's framework packages (below) that either cannot be resolved and audited transitively via
+  `.dart_tool/package_config.json` or transitively reaches any of the unobserved constructs above;
 - produces an uncertain lexical scan.
 
 At selection time, `WalkTainted` also keeps any Dart test unit reached from a changed file through a non-import static edge
@@ -1931,6 +1931,13 @@ narrowed.
   `test/scaffolding.dart`, `flutter_test/flutter_test.dart`, `matcher/matcher.dart`, `checks/checks.dart`) are exempted from
   transitive `.pub-cache` auditing because the test runner itself uses `dart:io`/`dart:isolate` internally; their known
   unobserved APIs (`spawnHybrid*`, `matchesGoldenFile`, `rootBundle`, `LocalFileComparator`) are blocked directly in repo code.
+- **Flutter framework packages**: `flutter`, `flutter_test`, `flutter_localizations`, `flutter_web_plugins` and `sky_engine`,
+  when `package_config.json` resolves them into the Flutter SDK (`packages/<name>` or `bin/cache/pkg/<name>`), are not
+  audited transitively: the framework itself defines `rootBundle`/`AssetBundle` and uses `dart:io`, so auditing it would mark
+  every widget test incomplete. What it reads for a test is the app's declared assets, fonts and goldens: a changed asset or
+  any other non-Dart file refuses narrowing (§14.2), a declared asset is a Flutter-assets edge that `WalkTainted` keeps, and
+  repository code naming the asset or golden APIs is caught directly. `flutter_driver`, `integration_test` and
+  `flutter_goldens` stay audited.
 - **Line shifts for unexecuted code**: the line-shift rule checks executed lines only (`StackTrace` of code that ran), not
   source positions queried reflectively on uncalled code.
 - **Shared state across tests**: isolated per-file recording does not capture order-dependent state left behind when suites

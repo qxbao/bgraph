@@ -182,6 +182,13 @@ func TestRecordOfExternalPackageTransitiveAudit(t *testing.T) {
 	// 3. External package that is 100% pure Dart (relative part + dart:math only).
 	writeExt("pure_math/lib/pure_math.dart", "import 'dart:math';\npart 'src/ops.dart';\nint square(int x) => x * x;\n")
 	writeExt("pure_math/lib/src/ops.dart", "part of '../pure_math.dart';\nint cube(int x) => x * x * x;\n")
+	// 4. The Flutter framework in the SDK layout (<sdk>/packages/flutter): defines rootBundle and imports dart:io, like the real one.
+	writeExt("sdk/packages/flutter/lib/widgets.dart", "import 'dart:io';\nimport 'src/assets.dart';\nclass Widget {}\n")
+	writeExt("sdk/packages/flutter/lib/src/assets.dart", "class AssetBundle {}\nfinal rootBundle = AssetBundle();\n")
+	// 5. A pub package building on the framework (like package:provider).
+	writeExt("uses_flutter/lib/uses_flutter.dart", "import 'package:flutter/widgets.dart';\nclass Provider extends Widget {}\n")
+	// 6. A framework package name outside the SDK layout is audited like any other package.
+	writeExt("flutter_localizations/lib/flutter_localizations.dart", "import 'dart:io';\nvoid load() {}\n")
 
 	now := time.Unix(1000, 0).UTC()
 	goodReporter := ReporterSummary{
@@ -213,7 +220,10 @@ func TestRecordOfExternalPackageTransitiveAudit(t *testing.T) {
 			`{"name":"app","rootUri":"../","packageUri":"lib/","languageVersion":"3.4"},` +
 			`{"name":"glob","rootUri":"` + fileURI(filepath.Join(pubCache, "glob")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
 			`{"name":"sqlite3","rootUri":"` + fileURI(filepath.Join(pubCache, "sqlite3")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
-			`{"name":"pure_math","rootUri":"` + fileURI(filepath.Join(pubCache, "pure_math")) + `","packageUri":"lib/","languageVersion":"3.4"}` +
+			`{"name":"pure_math","rootUri":"` + fileURI(filepath.Join(pubCache, "pure_math")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
+			`{"name":"flutter","rootUri":"` + fileURI(filepath.Join(pubCache, "sdk", "packages", "flutter")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
+			`{"name":"uses_flutter","rootUri":"` + fileURI(filepath.Join(pubCache, "uses_flutter")) + `","packageUri":"lib/","languageVersion":"3.4"},` +
+			`{"name":"flutter_localizations","rootUri":"` + fileURI(filepath.Join(pubCache, "flutter_localizations")) + `","packageUri":"lib/","languageVersion":"3.4"}` +
 			`]}`
 		if err := os.WriteFile(filepath.Join(tool, "package_config.json"), []byte(cfg), 0o644); err != nil {
 			t.Fatal(err)
@@ -233,6 +243,28 @@ func TestRecordOfExternalPackageTransitiveAudit(t *testing.T) {
 		return r.Complete, r.Incomplete
 	}
 
+	t.Run("Flutter framework in the SDK is not audited transitively", func(t *testing.T) {
+		for _, src := range []string{
+			"import 'package:flutter/widgets.dart';\nvoid main() {}\n",
+			"import 'package:uses_flutter/uses_flutter.dart';\nvoid main() {}\n",
+		} {
+			if complete, inc := runCase(t, src); !complete {
+				t.Errorf("%q: got Incomplete=%q, want a complete record", src, inc)
+			}
+		}
+	})
+	t.Run("repository code naming rootBundle still fails closed with the framework exempt", func(t *testing.T) {
+		complete, inc := runCase(t, "import 'package:flutter/widgets.dart';\nvoid main() { rootBundle; }\n")
+		if complete || !strings.Contains(inc, "Flutter assets") {
+			t.Fatalf("got Complete=%v Incomplete=%q, want the Flutter assets reason", complete, inc)
+		}
+	})
+	t.Run("framework package name outside the SDK layout is audited", func(t *testing.T) {
+		complete, inc := runCase(t, "import 'package:flutter_localizations/flutter_localizations.dart';\nvoid main() {}\n")
+		if complete || !strings.Contains(inc, "dart:io") {
+			t.Fatalf("got Complete=%v Incomplete=%q, want dart:io via package:flutter_localizations", complete, inc)
+		}
+	})
 	t.Run("unlisted external pub package fails closed", func(t *testing.T) {
 		complete, inc := runCase(t, "import 'package:unlisted_pkg/foo.dart';\nvoid main() {}\n")
 		if complete || !strings.Contains(inc, "unverified external package unlisted_pkg") {
