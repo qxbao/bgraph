@@ -420,22 +420,24 @@ func (r T2Repo) buildOracleGo(ctx context.Context, cfg *T2Config, store *OracleS
 		b, _ := json.MarshalIndent(map[string]any{"r": r.R, "seed": r.Seed, "count": r.rustTries(), "mutants": muts}, "", " ")
 		os.WriteFile(mp, b, 0o644)
 	}
-	cfg.logf("%s: %d mutants generated", r.Name, len(muts))
+	mine := cfg.shardMutants(muts)
+	target := cfg.shardKillTarget(r.Mutants)
+	cfg.logf("%s: %d mutants generated, %d in this shard, aiming at %d killed", r.Name, len(muts), len(mine), target)
 	timeout := time.Duration(medianInt64(bl.RunMs))*4*time.Millisecond + 3*time.Minute
 	if timeout > 20*time.Minute {
 		timeout = 20 * time.Minute
 	}
 	killed := 0
-	for _, m := range muts {
+	for _, m := range mine {
 		if x, ok := have[(T2Record{Repo: r.Name, R: r.R, Mutant: m}).key()]; ok && x.Status == "killed" {
 			killed++
 		}
 	}
-	for _, m := range muts {
+	for _, m := range mine {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if killed >= r.Mutants {
+		if killed >= target {
 			break
 		}
 		if !cfg.Deadline.IsZero() && time.Now().After(cfg.Deadline) {

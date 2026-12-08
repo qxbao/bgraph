@@ -2,7 +2,7 @@
 # only on a push to the `verify` branch or by hand, never in the regular CI, and nothing runs on a developer machine.
 #
 # Two families of ecosystem names, each backed by evalkit/manifest/t2-<name>.json:
-#   static T2 (elixir, zig, scala, ...): for every repository the `plan` job emits N shard jobs; each clones the repository at
+#   static T2 (elixir, zig, scala, go, ...): for every repository the `plan` job emits N shard jobs; each clones the repository at
 #     its pinned R, installs the toolchain the manifest pins, and runs
 #       bgraph-eval t2 --ecosystem <eco> --repos <repo> --shard K/N --run-tests
 #     which seeds one-token bugs, runs the whole suite on each (the oracle) and checks that bgraph's selection for the mutant's
@@ -34,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       ecosystems:
-        description: "Comma-separated ecosystems without spaces, e.g. elixir,zig,scala,rust-dyn,dart-dyn (default: T2_CI_ECOS)"
+        description: "Comma-separated ecosystems without spaces, e.g. elixir,zig,scala,go,rust-dyn,dart-dyn (default: T2_CI_ECOS)"
         required: false
         default: ""
       shards:
@@ -55,7 +55,7 @@ concurrency:
 
 env:
   CGO_ENABLED: "0"
-  T2_CI_ECOS: elixir,zig,scala,rust-dyn,dart-dyn
+  T2_CI_ECOS: elixir,zig,scala,go,rust-dyn,dart-dyn
 
 jobs:
   build:
@@ -197,6 +197,13 @@ jobs:
             ~/.cache/mill
           key: t2-scala-${{ matrix.dir }}-${{ matrix.r }}
           restore-keys: t2-scala-${{ matrix.dir }}-
+      # The module cache is not cached: GOFLAGS=-mod=mod and per-repo GOCACHE dirs live under the T2 dir.
+      - name: Go toolchain
+        if: matrix.eco == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.toolchain.go }}
+          cache: false
       - name: Rust toolchain
         if: matrix.eco == 'rust-dyn'
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable

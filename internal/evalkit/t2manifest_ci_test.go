@@ -11,7 +11,7 @@ import (
 // The CI-run T2 manifests must parse, pin full commit SHAs, name a toolchain and target the ecosystem their file name says.
 func TestCIT2Manifests(t *testing.T) {
 	sha := regexp.MustCompile(`^[0-9a-f]{40}$`)
-	for _, eco := range []string{"elixir", "zig"} {
+	for _, eco := range []string{"elixir", "zig", "go"} {
 		m, err := LoadT2Manifest(filepath.Join("..", "..", "evalkit", "manifest", "t2-"+eco+".json"))
 		if err != nil {
 			t.Fatalf("%s: %v", eco, err)
